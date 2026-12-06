@@ -17,6 +17,7 @@ if (qs.get('peerhost')) {
   peerOpts.path = qs.get('peerpath') || '/';
   peerOpts.secure = qs.get('peersecure') !== '0';
 }
+const APP_VERSION = '2026.12.06-2';   // keep in step with version.json and the ?v= in index.html
 const PREFIX = 'sparecam-v1-';
 // The browser does not always notice when the pairing service drops (half-open connections after Wi-Fi changes etc.),
 // so check it answers every 10 s. When it comes back after an outage, register again under the same id.
@@ -64,7 +65,7 @@ function show(view) {
 }
 function baseUrl() {
   const p = new URLSearchParams(location.search);
-  p.delete('role'); p.delete('join');
+  p.delete('role'); p.delete('join'); p.delete('auto'); p.delete('v');
   const s = p.toString();
   return location.origin + location.pathname + (s ? '?' + s + '&' : '?');
 }
@@ -73,6 +74,7 @@ function baseUrl() {
 function startHub() {
   show('hub');
   history.replaceState(null, '', baseUrl() + 'role=hub');
+  updateParams = () => ({ role: 'hub' });
   let code = store.get('hubCode', null) || randCode();
   let peer;
   const cams = new Map();          // camId -> record
@@ -494,7 +496,7 @@ function startHub() {
     c.on('open', () => c.send({ type: 'hubhello', hubId: myHubId, name: hubName(), dev: deviceLabel() }));
     c.on('data', (m) => {
       lastMain = Date.now();
-      if (m && m.type === 'ping') { c.pinged = true; return; }
+      if (m && m.type === 'ping') { c.pinged = true; if (m.v && m.v !== APP_VERSION) checkUpdate(); return; }
       if (m && m.type === 'hubcmd') { if (linkOk && c === mainConn) runCmd(m); return; }
       if (!m || m.type !== 'link') return;
       if (m.ok) { linkOk = true; setLink('linked to ' + mainCode, 'ok'); $('linkMsg').textContent = 'Linked. This hub now reports its cameras and alerts to the main hub.'; sendState(); }
@@ -537,8 +539,8 @@ function startHub() {
   ticker.every(sendState, 2000);
   // heartbeat: lets cameras and linked hubs notice quickly when this hub has gone away
   ticker.every(() => {
-    for (const c of cams.values()) if (!c.offline && c.conn && c.conn.open) { try { c.conn.send({ type: 'ping' }); } catch {} }
-    for (const h of Object.values(linked)) if (h.approved && h.conn && h.conn.open) { try { h.conn.send({ type: 'ping' }); } catch {} }
+    for (const c of cams.values()) if (!c.offline && c.conn && c.conn.open) { try { c.conn.send({ type: 'ping', v: APP_VERSION }); } catch {} }
+    for (const h of Object.values(linked)) if (h.approved && h.conn && h.conn.open) { try { h.conn.send({ type: 'ping', v: APP_VERSION }); } catch {} }
   }, 2000);
   function forwardEvent(ev, quiet) {
     if (!mainConn || !mainConn.open || !linkOk) return;
@@ -730,7 +732,7 @@ function startHub() {
     const counts = {};
     for (const d of cam.dets) counts[d.c] = (counts[d.c] || 0) + 1;
     const s = Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(', ');
-    cam.seenEl.textContent = s ? 'Seeing: ' + s : 'Nothing detected';
+    cam.seenEl.textContent = !cam.offline && cam.ver !== APP_VERSION ? '⚠ This phone runs an older version of the app, so remote control won\'t work. Reload the page on the phone once.' : (s ? 'Seeing: ' + s : 'Nothing detected');
   }
 
   // Rule evaluation
@@ -784,7 +786,7 @@ function startHub() {
         if (!camNames[id] && !known[id] && !cams.has(id)) { const base = cam.name; let n = 1; while ([...cams.values()].some((c) => c.name === cam.name) || Object.values(known).some((k) => k.name === cam.name)) cam.name = base + ' ' + (++n); }
         if (cam.conn && cam.conn !== conn) try { cam.conn.close(); } catch {}
         cam.conn = conn; cam.lastSeen = Date.now();
-        cam.dev = String(m.dev || '').slice(0, 40); cam.facing = m.facing === 'user' || m.facing === 'environment' ? m.facing : null; cam.w = +m.w || 0; cam.h = +m.h || 0; cam.cps = +m.fps || cam.cps || 5;
+        cam.ver = String(m.v || '').slice(0, 20); cam.dev = String(m.dev || '').slice(0, 40); cam.facing = m.facing === 'user' || m.facing === 'environment' ? m.facing : null; cam.w = +m.w || 0; cam.h = +m.h || 0; cam.cps = +m.fps || cam.cps || 5;
         { const s = camSettings[id]; if (s && ((s.fps && s.fps !== cam.cps) || (s.facing && cam.facing && s.facing !== cam.facing))) { try { conn.send({ type: 'cmd', cmd: 'config', fps: s.fps, facing: s.facing }); } catch {} } }
         const wasOffline = cam.offline; cam.offline = false;
         if (!cam.since || wasOffline) cam.since = Date.now();
@@ -892,6 +894,7 @@ function startHub() {
 function startCamera() {
   show('cam');
   history.replaceState(null, '', baseUrl() + 'role=cam');
+  updateParams = () => (running ? { role: 'cam', join: store.get('joinCode', ''), auto: '1' } : { role: 'cam' });
   const camId = store.get('camId', null) || ('cam-' + randCode(10)); store.set('camId', camId);
   $('joinCode').value = (qs.get('join') || store.get('joinCode', '')).toUpperCase();
   const defaultName = () => deviceLabel().split(' · ')[0];
@@ -899,7 +902,7 @@ function startCamera() {
   let stream, peer, conn, signalWatched = false, running = false, wakeLock = null, reconnectTimer, frameTimer, loopTimer, dogTimer, lastDial = 0, lastHub = 0;
   let fps = [2, 5, 10].includes(store.get('camFps', 5)) ? store.get('camFps', 5) : 5, fpsOut = 0, msOut = 0, frames = 0, fpsT = performance.now();
   const video = $('video');
-  const hello = () => ({ type: 'hello', camId, name: defaultName(), dev: deviceLabel(), facing, fps, w: video.videoWidth, h: video.videoHeight });
+  const hello = () => ({ type: 'hello', v: APP_VERSION, camId, name: defaultName(), dev: deviceLabel(), facing, fps, w: video.videoWidth, h: video.videoHeight });
   const msg = (t) => { $('camMsg').textContent = t; };
 
   async function openCamera() {
@@ -932,7 +935,7 @@ function startCamera() {
     } finally { $('startCam').disabled = false; }
   };
 
-  function setConn(text, cls) { const p = $('camConn'); p.textContent = text; p.className = 'pill ' + (cls || ''); }
+  function setConn(text, cls) { const p = $('camConn'); p.textContent = text; p.className = 'pill ' + (cls || ''); p.hidden = cls === 'ok'; }   // only shown when something needs attention
   function connect(code) {
     clearTimeout(reconnectTimer);
     if (!peer || peer.destroyed) {
@@ -957,7 +960,7 @@ function startCamera() {
     });
     c.on('data', (m) => {
       lastHub = Date.now();
-      if (m && m.type === 'ping') { c.pinged = true; return; }
+      if (m && m.type === 'ping') { c.pinged = true; if (m.v && m.v !== APP_VERSION) checkUpdate(); return; }
       if (!m || m.type !== 'cmd') return;
       if (m.cmd === 'config') {
         if ([2, 5, 10].includes(+m.fps) && +m.fps !== fps) { fps = +m.fps; store.set('camFps', fps); if (running) { if (frameTimer) ticker.clear(frameTimer); frameTimer = ticker.every(sendFrame, Math.round(1000 / fps)); } }
@@ -1025,11 +1028,33 @@ function startCamera() {
     $('camLive').hidden = true; $('camSetup').hidden = false;
   }
   $('stopCam').onclick = stop;
+  if (qs.get('auto') === '1' && /^[A-Z0-9]{6}$/.test($('joinCode').value)) setTimeout(() => $('startCam').click(), 300);   // restart after an automatic update
   $('dimBtn').onclick = () => { $('dim').hidden = false; };
   $('dim').onclick = () => { $('dim').hidden = true; };
 }
 
 /* ---------------------------------------------------------------- START */
+// Self-update: browsers can keep serving an old copy of the app. Check for a newer one and reload into it.
+let updateParams = () => ({}), updating = false;
+async function checkUpdate() {
+  if (updating) return;
+  try {
+    const r = await fetch('version.json?ts=' + Date.now(), { cache: 'no-store' }); if (!r.ok) return;
+    const v = String((await r.json()).v || '');
+    if (!v || v === APP_VERSION) return;
+    const key = 'sparecam.triedUpdate.' + v;                  // reload once per new version, so a slow host can't cause a loop
+    if (sessionStorage.getItem(key)) return;
+    sessionStorage.setItem(key, '1'); updating = true;
+    const p = new URLSearchParams(location.search);
+    for (const [k, val] of Object.entries(updateParams())) p.set(k, val);
+    p.set('v', v);
+    location.replace(location.pathname + '?' + p.toString());
+  } catch {}
+}
+ticker.every(checkUpdate, 60000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkUpdate(); });
+setTimeout(checkUpdate, 3000);
+
 $('pickHub').onclick = startHub;
 $('pickCam').onclick = startCamera;
 if (qs.get('join') || qs.get('role') === 'cam') startCamera();
