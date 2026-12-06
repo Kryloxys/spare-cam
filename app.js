@@ -225,7 +225,43 @@ function startHub() {
     const b = $('banner'); b.textContent = text; b.hidden = false;
     clearTimeout(bannerTimer); bannerTimer = setTimeout(() => { b.hidden = true; }, 6000);
     beep();
+    notify(text);
   }
+
+  // Phone notifications through ntfy.sh (opt-in, text only)
+  const notif = Object.assign({ on: false, topic: null }, store.get('notif', {}));
+  let lastNotify = 0;
+  const saveNotif = () => store.set('notif', notif);
+  async function pushNtfy(text) {
+    try {
+      const r = await fetch('https://ntfy.sh/' + notif.topic, { method: 'POST', body: text, headers: { Title: 'Spare Cam', Priority: 'high', Tags: 'rotating_light' } });
+      return r.ok;
+    } catch { return false; }
+  }
+  function notify(text) {
+    if (!notif.on || !notif.topic || Date.now() - lastNotify < 2000) return;
+    lastNotify = Date.now();
+    pushNtfy(text).then((ok) => { $('notifMsg').textContent = ok ? '' : 'Could not reach ntfy.sh, so that alert was not sent to your phone.'; });
+  }
+  function renderNotif() {
+    $('notifState').textContent = notif.on ? 'on' : 'off';
+    $('notifState').className = 'pill' + (notif.on ? ' ok' : '');
+    $('notifOffBox').hidden = notif.on; $('notifOnBox').hidden = !notif.on;
+    if (!notif.on) return;
+    $('notifTopic').textContent = notif.topic;
+    QRCode.toDataURL('https://ntfy.sh/' + notif.topic, { width: 240, margin: 1 }).then((src) => {
+      const qr = $('notifQr'); qr.textContent = ''; const img = new Image(); img.src = src; img.alt = 'Scan to open the notification topic'; qr.appendChild(img);
+    }).catch(() => {});
+  }
+  const newTopic = () => 'sparecam-' + randCode(16).toLowerCase();
+  $('notifOn').onclick = () => { notif.on = true; notif.topic = notif.topic || newTopic(); saveNotif(); renderNotif(); };
+  $('notifOff').onclick = () => { notif.on = false; saveNotif(); renderNotif(); };
+  $('notifNew').onclick = () => { if (confirm('Make a new topic? You will need to subscribe to it again on your phone.')) { notif.topic = newTopic(); saveNotif(); renderNotif(); } };
+  $('notifTest').onclick = async () => {
+    $('notifMsg').textContent = 'Sending…';
+    const ok = await pushNtfy('Test from Spare Cam. If you can read this, notifications work.');
+    $('notifMsg').textContent = ok ? 'Sent. It should arrive on your phone in a few seconds.' : 'Could not reach ntfy.sh. Check this device is online.';
+  };
 
   // Camera tiles
   function ensureTile(cam) {
@@ -410,6 +446,7 @@ function startHub() {
   }
   renderRules();
   renderEvents();
+  renderNotif();
   openPeer();
 }
 

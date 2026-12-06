@@ -50,6 +50,30 @@
 
   <div id="banner" class="banner" hidden></div>
 
+  <section class="notif">
+    <details id="notifBox">
+      <summary>Phone notifications <span id="notifState" class="pill">off</span></summary>
+      <div id="notifOffBox">
+        <p class="fine">Get each alert as a notification on your phone. Alerts are sent as plain text (no photos) through <b>ntfy.sh</b>, a free public notification service, to a private random topic name. Anyone who learns that topic name could read your alerts, so don't share it. This hub page must stay open for alerts to be sent.</p>
+        <button id="notifOn" class="btn" type="button">Turn on phone notifications</button>
+      </div>
+      <div id="notifOnBox" hidden>
+        <ol class="steps">
+          <li>On your phone, install the free <b>ntfy</b> app (App Store or Google Play).</li>
+          <li>Tap <b>+</b>, keep the server as ntfy.sh, and subscribe to this topic: <code id="notifTopic"></code></li>
+          <li>Or scan this code with your phone's camera to open it:</li>
+        </ol>
+        <div id="notifQr" class="qr"></div>
+        <div class="hubActions" style="margin-top:12px">
+          <button id="notifTest" class="btn" type="button">Send test notification</button>
+          <button id="notifNew" class="btn ghost" type="button">New topic</button>
+          <button id="notifOff" class="btn ghost" type="button">Turn off</button>
+        </div>
+        <p id="notifMsg" class="fine"></p>
+      </div>
+    </details>
+  </section>
+
   <section>
     <h2>Cameras</h2>
     <div id="grid" class="grid"><p class="empty">No cameras yet. On the iPhone, scan the QR code or open this page, pick Camera and enter the code.</p></div>

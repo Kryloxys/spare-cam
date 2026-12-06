@@ -78,3 +78,8 @@ input[type=number]{width:80px}
 .viewCap{margin:10px 0;color:var(--quiet)}
 .viewer .btn{text-decoration:none;display:inline-flex;align-items:center}
 .bat{color:var(--warn)}
+
+.notif{margin-top:16px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 14px}
+.notif summary{cursor:pointer;font-weight:600;min-height:32px;display:flex;align-items:center;gap:10px}
+.notif code{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:2px 8px;word-break:break-all;user-select:all}
+.steps{padding-left:20px;color:var(--quiet)}
