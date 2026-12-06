@@ -6,7 +6,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#101418">
 <title>Spare Cam</title>
-<link rel="stylesheet" href="style.css?v=2026.12.06-2">
+<link rel="stylesheet" href="style.css?v=2026.12.06-3">
 </head>
 <body>
 <header class="bar">
@@ -97,6 +97,13 @@
   </section>
 
   <section>
+    <h2>Tracking</h2>
+    <div class="trackBar"><button id="trackOn" type="button" class="btn small">Tracking</button><span class="fine">Each object gets a number and keeps it as it moves between this hub's cameras.</span></div>
+    <div id="trackClasses" class="chips"></div>
+    <div id="tracks" class="tracks"></div>
+  </section>
+
+  <section>
     <h2>Devices</h2>
     <div id="devices" class="devices"></div>
   </section>
@@ -173,6 +180,6 @@
 
 <script src="lib/peerjs.min.js"></script>
 <script src="lib/qrcode.min.js"></script>
-<script src="app.js?v=2026.12.06-2"></script>
+<script src="app.js?v=2026.12.06-3"></script>
 </body>
 </html>

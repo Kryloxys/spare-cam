@@ -17,7 +17,7 @@ if (qs.get('peerhost')) {
   peerOpts.path = qs.get('peerpath') || '/';
   peerOpts.secure = qs.get('peersecure') !== '0';
 }
-const APP_VERSION = '2026.12.06-2';   // keep in step with version.json and the ?v= in index.html
+const APP_VERSION = '2026.12.06-3';   // keep in step with version.json and the ?v= in index.html
 const PREFIX = 'sparecam-v1-';
 // The browser does not always notice when the pairing service drops (half-open connections after Wi-Fi changes etc.),
 // so check it answers every 10 s. When it comes back after an outage, register again under the same id.
@@ -195,7 +195,7 @@ function startHub() {
       for (const r of rules) { if (!r.zone || (r.cam !== '*' && r.cam !== camId)) continue; x.setLineDash([6, 4]); x.strokeStyle = '#ffb020'; x.strokeRect(r.zone.x * W, r.zone.y * H, r.zone.w * W, r.zone.h * H); x.setLineDash([]); }
       x.font = '600 13px -apple-system, sans-serif';
       for (const d of f.dets) {
-        const col = colorFor(d.c), l = `${d.c} ${Math.round(d.s * 100)}%`;
+        const col = colorFor(d.c), l = `${d.c}${d.id ? ' #' + d.id : ''} ${Math.round(d.s * 100)}%`;
         x.strokeStyle = col; x.strokeRect(d.x * W, d.y * H, d.w * W, d.h * H);
         x.fillStyle = col; x.fillRect(d.x * W, Math.max(0, d.y * H - 15), x.measureText(l).width + 6, 15);
         x.fillStyle = '#000'; x.fillText(l, d.x * W + 3, Math.max(12, d.y * H - 3));
@@ -353,7 +353,11 @@ function startHub() {
         thumb: okImg(c.thumb, 60000) ? c.thumb : (h.cams.find((o) => o.id === String(c.id))?.thumb || null),
       }));
       const cf = m.cfg && typeof m.cfg === 'object' ? m.cfg : {};
-      h.cfg = { all: { on: !!(cf.all && cf.all.on), alert: !!(cf.all && cf.all.alert) },
+      h.tracks = (Array.isArray(m.tracks) ? m.tracks : []).slice(0, 12).map((o) => ({
+        id: Math.max(0, Math.floor(+o.id || 0)), cls: String(o.cls || 'object').slice(0, 30), here: (Array.isArray(o.here) ? o.here : []).slice(0, 10).map((x) => String(x).slice(0, 24)),
+        lastCam: String(o.lastCam || '').slice(0, 24), ago: Math.max(0, +o.ago || 0), first: Math.max(0, +o.first || 0),
+        path: (Array.isArray(o.path) ? o.path : []).slice(0, 8).map((x) => String(x).slice(0, 24)), thumb: okImg(o.thumb, 20000) ? o.thumb : null }));
+      h.cfg = { track: { on: !!(cf.track && cf.track.on), known: !!cf.track }, all: { on: !!(cf.all && cf.all.on), alert: !!(cf.all && cf.all.alert) },
         rules: (Array.isArray(cf.rules) ? cf.rules : []).slice(0, 30).map((r) => ({ id: String(r.id || '').slice(0, 40), obj: String(r.obj || '').slice(0, 30), count: +r.count || 1, secs: +r.secs || 0, cam: String(r.cam || '*').slice(0, 40), zone: !!r.zone })) };
       renderLinked();
     } else if (m.type === 'hubevent') {
@@ -369,7 +373,7 @@ function startHub() {
   function enqueue(h, c) {
     const q = hubQueue[h.id] = hubQueue[h.id] || [];
     const same = (x) => x.op === c.op && (x.camId || '') === (c.camId || '');
-    if (c.op === 'camopt' || c.op === 'allrule') { const e = q.find(same); if (e) { Object.assign(e, c); saveQ(); return; } }
+    if (c.op === 'camopt' || c.op === 'allrule' || c.op === 'track') { const e = q.find(same); if (e) { Object.assign(e, c); saveQ(); return; } }
     else if (c.op === 'camrename' || c.op === 'hubname') { const i = q.findIndex(same); if (i >= 0) q.splice(i, 1); }
     q.push(c); if (q.length > 50) q.shift(); saveQ();
   }
@@ -435,6 +439,15 @@ function startHub() {
       rs.append(el('span', 'sub', 'Alert when'), fo, el('span', 'sub', 'count ≥'), fc, el('span', 'sub', 'for'), fs, el('span', 'sub', 's on'), fcam,
         btn('Add rule', () => sendCmd(h, { op: 'ruleadd', obj: fo.value, count: +fc.value || 1, secs: +fs.value || 0, cam: fcam.value }), '', false));
       box.appendChild(rs);
+      // Tracked objects on that hub (its own group of cameras)
+      if (cfg.track && cfg.track.known) {
+        const ts = el('div', 'ctl'); ts.appendChild(el('h3', '', 'Tracked on this hub'));
+        ts.appendChild(btn(cfg.track.on ? 'Tracking: on' : 'Tracking: off', () => sendCmd(h, { op: 'track', on: !cfg.track.on }), cfg.track.on ? 'on' : 'ghost', false));
+        const tl = el('div', 'tracks');
+        if (!(h.tracks || []).length) tl.appendChild(el('span', 'sub', cfg.track.on ? 'Nothing tracked right now.' : 'Tracking is off on this hub.'));
+        for (const o of h.tracks || []) tl.appendChild(trackCard(on ? o : Object.assign({}, o, { here: [] }), el));
+        ts.appendChild(tl); box.appendChild(ts);
+      }
       // Cameras
       const row = el('div', 'row');
       if (!h.cams.length) row.appendChild(el('span', 'sub', 'No cameras reported yet.'));
@@ -472,6 +485,7 @@ function startHub() {
       case 'camrename': if (String(m.name || '').trim()) { if (cam) setCamName(cam, m.name); else if (m.camId) { const id = String(m.camId).slice(0, 40); camNames[id] = String(m.name).trim().slice(0, 24); store.set('camNames', camNames); if (known[id]) { known[id].name = camNames[id]; store.set('known', known); } } } break;
       case 'camremove': if (cam) removeCamNow(cam); else if (m.camId) { const id = String(m.camId).slice(0, 40); delete known[id]; delete camSettings[id]; store.set('known', known); store.set('camSettings', camSettings); } break;
       case 'hubname': { const n = String(m.name || '').trim().slice(0, 24); if (n) { $('hubName').value = n; store.set('hubName', n); } break; }
+      case 'track': if (typeof m.on === 'boolean') { track.on = m.on; saveTrack(); } break;
       case 'allrule': if (typeof m.on === 'boolean') allRule.on = m.on; if (typeof m.alert === 'boolean') allRule.alert = m.alert; saveAll(); break;
       case 'ruleadd': {
         const obj = String(m.obj || ''), count = Math.min(20, Math.max(1, +m.count || 1)), secs = Math.min(600, Math.max(0, +m.secs || 0)), camId = m.cam === '*' || cams.has(String(m.cam)) ? String(m.cam) : '*';
@@ -534,7 +548,7 @@ function startHub() {
       const seen = {}; for (const d of c.dets) if (d.s >= 0.5) seen[d.c] = (seen[d.c] || 0) + 1;
       return { id: c.id, name: c.name, off: !!c.offline, dev: c.dev, facing: c.facing, cps: c.cps, fps: c.fps, ms: c.ms, bat: c.bat, chg: c.chg, seen, thumb: c.offline ? null : thumbOf(c) };
     });
-    try { mainConn.send({ type: 'hubstate', name: hubName(), dev: deviceLabel(), cams: list, cfg: { all: { on: allRule.on, alert: allRule.alert }, rules: rules.map((r) => ({ id: r.id, obj: r.obj, count: r.count, secs: r.secs, cam: r.cam, zone: !!r.zone })) } }); } catch {}
+    try { mainConn.send({ type: 'hubstate', name: hubName(), dev: deviceLabel(), cams: list, tracks: trackList(12), cfg: { track: { on: track.on }, all: { on: allRule.on, alert: allRule.alert }, rules: rules.map((r) => ({ id: r.id, obj: r.obj, count: r.count, secs: r.secs, cam: r.cam, zone: !!r.zone })) } }); } catch {}
   }
   ticker.every(sendState, 2000);
   // heartbeat: lets cameras and linked hubs notice quickly when this hub has gone away
@@ -576,6 +590,7 @@ function startHub() {
       const img = f.img, W = img.naturalWidth || img.width, H = img.naturalHeight || img.height;
       const preds = await model.detect(img, 20, 0.4);
       const dets = preds.map((q) => ({ c: q.class, s: q.score, x: q.bbox[0] / W, y: q.bbox[1] / H, w: q.bbox[2] / W, h: q.bbox[3] / H }));
+      if (cams.get(cam.id) === cam && !cam.offline) trackFrame(cam, img, dets);
       f.dets = dets;
       if (cams.get(cam.id) === cam && !cam.offline) {
         cam.dets = dets; cam.ms = Math.round(performance.now() - t0);
@@ -590,8 +605,132 @@ function startHub() {
   // normal timers slow down in background tabs; this nudges recognition along if it stalls
   ticker.every(() => { if (model && !detBusy && Date.now() - lastDet > 1500) { clearTimeout(detTimer); detTimer = null; kickDetect(); } }, 1000);
 
-  // Devices: this hub (master) and every camera (worker)
   const ago = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); if (s < 60) return s + ' s'; const m = Math.floor(s / 60); if (m < 60) return m + ' min ' + (s % 60) + ' s'; const h = Math.floor(m / 60); if (h < 24) return h + ' h ' + (m % 60) + ' min'; return Math.floor(h / 24) + ' d ' + (h % 24) + ' h'; };
+  // Tracking: follow each object from picture to picture, and from camera to camera on this hub.
+  // Each hub is its own group: an object keeps one number (Person #4) while it moves between this hub's cameras.
+  const TRACK_DEF = ['person', 'dog', 'cat', 'bird', 'horse', 'car', 'truck', 'bus', 'motorcycle', 'bicycle'];
+  const track = Object.assign({ on: true, classes: TRACK_DEF.slice() }, store.get('track', {}));
+  let trackSeq = store.get('trackSeq', 0);
+  const tracks = new Map();                              // id -> { id, cls, at: {camId: {box, t}}, hist, home, path, first, last, thumb }
+  const REID_MS = 60000;                                 // how long a lost object can be picked up again, on any camera
+  const hCan = document.createElement('canvas'); hCan.width = hCan.height = 16;
+  const hCtx = hCan.getContext('2d', { willReadFrequently: true });
+  function looks(img, W, H, d) {                         // colour make-up of the middle of the box (4 levels per channel)
+    const sx = (d.x + d.w * 0.2) * W, sy = (d.y + d.h * 0.2) * H, sw = d.w * 0.6 * W, sh = d.h * 0.6 * H;
+    if (sw < 3 || sh < 3) return null;
+    hCtx.drawImage(img, sx, sy, sw, sh, 0, 0, 16, 16);
+    const px = hCtx.getImageData(0, 0, 16, 16).data, h = new Array(64).fill(0);
+    for (let i = 0; i < px.length; i += 4) h[(px[i] >> 6) * 16 + (px[i + 1] >> 6) * 4 + (px[i + 2] >> 6)] += 1 / 256;
+    return h;
+  }
+  const alike = (a, b) => { if (!a || !b) return 0; let s = 0; for (let i = 0; i < 64; i++) s += Math.min(a[i], b[i]); return s; };
+  const overlap = (a, b) => {
+    const x1 = Math.max(a.x, b.x), y1 = Math.max(a.y, b.y), x2 = Math.min(a.x + a.w, b.x + b.w), y2 = Math.min(a.y + a.h, b.y + b.h);
+    const i = Math.max(0, x2 - x1) * Math.max(0, y2 - y1); return i / (a.w * a.h + b.w * b.h - i || 1);
+  };
+  const gap = (a, b) => Math.hypot(a.x + a.w / 2 - b.x - b.w / 2, a.y + a.h / 2 - b.y - b.h / 2);
+  const camNm = (id) => cams.get(id)?.name || known[id]?.name || 'a removed camera';
+  const Cap = (c) => c.charAt(0).toUpperCase() + c.slice(1);
+  function cropThumb(img, W, H, d) {
+    const c = document.createElement('canvas'), bw = Math.max(1, d.w * W), bh = Math.max(1, d.h * H), k = 72 / Math.max(bw, bh);
+    c.width = Math.max(1, Math.round(bw * k)); c.height = Math.max(1, Math.round(bh * k));
+    c.getContext('2d').drawImage(img, d.x * W, d.y * H, bw, bh, 0, 0, c.width, c.height);
+    return c.toDataURL('image/jpeg', 0.6);
+  }
+  function trackFrame(cam, img, dets) {
+    if (!track.on) return;
+    const now = Date.now(), W = img.naturalWidth || img.width, H = img.naturalHeight || img.height;
+    const cand = dets.filter((d) => d.s >= 0.5 && track.classes.includes(d.c)).map((d) => ({ d, t: null, h: null }));
+    if (!cand.length) return;
+    const taken = new Set();
+    // 1. same camera, box overlaps where it just was
+    const pairs = [];
+    for (const c of cand) for (const t of tracks.values()) {
+      const a = t.at[cam.id]; if (!a || t.cls !== c.d.c || now - a.t > 3000) continue;
+      const v = overlap(a.box, c.d); if (v >= 0.25) pairs.push([v, c, t]);
+    }
+    pairs.sort((x, y) => y[0] - x[0]);
+    for (const [, c, t] of pairs) if (!c.t && !taken.has(t.id)) { c.t = t; taken.add(t.id); }
+    for (const c of cand) c.h = looks(img, W, H, c.d);
+    // 2. the rest: nearby on this camera a moment ago, or the same look seen recently (on this or another camera)
+    const opts = [];
+    for (const c of cand) {
+      if (c.t) continue;
+      for (const t of tracks.values()) {
+        if (t.cls !== c.d.c || taken.has(t.id) || now - t.last > REID_MS) continue;
+        const a = t.at[cam.id], sim = alike(c.h, t.hist);
+        let score = 0;
+        if (a && now - a.t < 5000 && gap(a.box, c.d) < 0.3 && sim >= 0.55) score = sim + 0.3;
+        else if (sim >= 0.72) score = sim + (Object.values(t.at).some((x) => now - x.t < 1500) ? 0 : 0.05);   // slight preference for objects not in view anywhere
+        if (score) opts.push([score, c, t]);
+      }
+    }
+    opts.sort((x, y) => y[0] - x[0]);
+    for (const [, c, t] of opts) if (!c.t && !taken.has(t.id)) { c.t = t; taken.add(t.id); }
+    // 3. anything left is new
+    for (const c of cand) {
+      if (!c.t) { c.t = { id: ++trackSeq, cls: c.d.c, at: {}, hist: null, home: null, path: [], first: now, last: now, thumb: null, thumbT: 0, moveT: 0 }; tracks.set(c.t.id, c.t); store.set('trackSeq', trackSeq); }
+      const t = c.t, d = c.d;
+      t.at[cam.id] = { box: { x: d.x, y: d.y, w: d.w, h: d.h }, t: now };
+      t.last = now; d.id = t.id;
+      if (c.h) t.hist = t.hist ? t.hist.map((v, i) => v * 0.8 + c.h[i] * 0.2) : c.h;
+      if (!t.thumb || now - t.thumbT > 10000) { t.thumb = cropThumb(img, W, H, d); t.thumbT = now; }
+      const prev = t.home;
+      if (prev !== cam.id && (!prev || !t.at[prev] || now - t.at[prev].t > 2000)) {   // it has left the camera it was on
+        t.home = cam.id;
+        if (t.path[t.path.length - 1] !== cam.id) { t.path.push(cam.id); if (t.path.length > 8) t.path.shift(); }
+        if (prev && now - t.moveT > 10000) { t.moveT = now; alertNow(`${Cap(t.cls)} #${t.id} moved from ${camNm(prev)} to ${cam.name}`, cam, true); }
+      }
+    }
+  }
+  function trackList(max) {
+    const now = Date.now();
+    return [...tracks.values()].filter((t) => now - t.last < 10 * 60000).sort((a, b) => b.last - a.last).slice(0, max).map((t) => ({
+      id: t.id, cls: t.cls, here: Object.entries(t.at).filter(([, a]) => now - a.t < 3000).map(([id]) => camNm(id)),
+      lastCam: camNm(t.home), ago: now - t.last, first: now - t.first, path: t.path.map(camNm), thumb: t.thumb,
+    }));
+  }
+  ticker.every(() => { const now = Date.now(); for (const [id, t] of tracks) if (now - t.last > 10 * 60000) tracks.delete(id); }, 10000);
+  function trackCard(o, el) {
+    const d = el('div', 'trk' + (o.here.length ? '' : ' gone'));
+    if (o.thumb) { const i = new Image(); i.src = o.thumb; i.alt = ''; d.appendChild(i); } else d.appendChild(el('div', 'ph'));
+    const t = el('div');
+    t.append(el('b', '', `${Cap(o.cls)} #${o.id}`),
+      el('div', 'sub', o.here.length ? 'Now on ' + o.here.join(' + ') : `Last seen ${ago(o.ago)} ago on ${o.lastCam}`),
+      el('div', 'sub', (o.path.length > 1 ? 'Path: ' + o.path.join(' → ') + ' · ' : '') + 'first seen ' + ago(o.first) + ' ago'));
+    d.appendChild(t); return d;
+  }
+  const mkEl = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
+  function renderTrackCfg() {
+    const b = $('trackOn'); b.textContent = track.on ? 'Tracking: on' : 'Tracking: off'; b.className = 'btn small ' + (track.on ? 'on' : 'ghost');
+    const box = $('trackClasses'), frag = document.createDocumentFragment();
+    for (const c of track.classes) {
+      const x = mkEl('button', 'chip', c + ' ✕'); x.type = 'button'; x.title = 'Stop tracking ' + c; x.disabled = !track.on;
+      x.onclick = () => { track.classes = track.classes.filter((k) => k !== c); saveTrack(); }; frag.appendChild(x);
+    }
+    const s = mkEl('select'); s.disabled = !track.on; s.setAttribute('aria-label', 'Track another kind of object');
+    s.appendChild(mkEl('option', '', '+ track…')).value = '';
+    for (const c of COCO) if (!track.classes.includes(c)) s.appendChild(mkEl('option', '', c)).value = c;
+    s.onchange = () => { if (s.value) { track.classes.push(s.value); saveTrack(); } };
+    frag.appendChild(s); box.replaceChildren(frag);
+  }
+  function renderTracks() {
+    const box = $('tracks'); if (!box) return;
+    const list = trackList(30);
+    if (!track.on) { box.replaceChildren(mkEl('p', 'empty', 'Tracking is off.')); return; }
+    if (!list.length) { box.replaceChildren(mkEl('p', 'empty', 'Nothing tracked yet. Objects get a number when a camera sees them, and keep it as they move between this hub\'s cameras.')); return; }
+    box.replaceChildren(...list.map((o) => trackCard(o, mkEl)));
+  }
+  function saveTrack() {
+    store.set('track', { on: track.on, classes: track.classes });
+    if (!track.on) { tracks.clear(); for (const c of cams.values()) { for (const d of c.dets) delete d.id; draw(c); } }
+    renderTrackCfg(); renderTracks();
+  }
+  $('trackOn').onclick = () => { track.on = !track.on; saveTrack(); };
+  renderTrackCfg(); renderTracks();
+  setInterval(renderTracks, 1000);
+
+  // Devices: this hub (master) and every camera (worker)
   function devCard(opts) {
     const d = document.createElement('div'); d.className = 'dev' + (opts.master ? ' master' : '') + (opts.off ? ' off' : '');
     const top = document.createElement('div'); top.className = 'top';
@@ -718,7 +857,7 @@ function startHub() {
     for (const d of cam.dets) {
       const col = colorFor(d.c);
       ctx.strokeStyle = col; ctx.strokeRect(d.x * W, d.y * H, d.w * W, d.h * H);
-      const label = `${d.c} ${Math.round(d.s * 100)}%`;
+      const label = `${d.c}${d.id ? ' #' + d.id : ''} ${Math.round(d.s * 100)}%`;
       const tw = ctx.measureText(label).width + 10;
       ctx.fillStyle = col; ctx.fillRect(d.x * W, Math.max(0, d.y * H - 26), tw, 26);
       ctx.fillStyle = '#000'; ctx.fillText(label, d.x * W + 5, Math.max(20, d.y * H - 6));
@@ -729,9 +868,9 @@ function startHub() {
   function updateInfo(cam) {
     cam.nameEl.textContent = cam.name;
     cam.statEl.textContent = cam.offline ? 'offline' : `${cam.bat != null ? '🔋' + cam.bat + '%' + (cam.chg ? '⚡' : '') + ' · ' : ''}${cam.fps ?? '–'} fps · ${cam.ms ?? '–'} ms`;
-    const counts = {};
-    for (const d of cam.dets) counts[d.c] = (counts[d.c] || 0) + 1;
-    const s = Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(', ');
+    const counts = {}, ids = {};
+    for (const d of cam.dets) { counts[d.c] = (counts[d.c] || 0) + 1; if (d.id) (ids[d.c] = ids[d.c] || []).push('#' + d.id); }
+    const s = Object.entries(counts).map(([k, v]) => `${v} ${k}${ids[k] ? ' (' + ids[k].join(', ') + ')' : ''}`).join(', ');
     cam.seenEl.textContent = !cam.offline && cam.ver !== APP_VERSION ? '⚠ This phone runs an older version of the app, so remote control won\'t work. Reload the page on the phone once.' : (s ? 'Seeing: ' + s : 'Nothing detected');
   }
 
