@@ -18,6 +18,23 @@ if (qs.get('peerhost')) {
   peerOpts.secure = qs.get('peersecure') !== '0';
 }
 const PREFIX = 'sparecam-v1-';
+// The browser does not always notice when the pairing service drops (half-open connections after Wi-Fi changes etc.),
+// so check it answers every 10 s. When it comes back after an outage, register again under the same id.
+function watchSignal(getPeer, onDown, onBack) {
+  let down = false;
+  const base = peerOpts.host ? `${peerOpts.secure ? 'https' : 'http'}://${peerOpts.host}:${peerOpts.port}${(peerOpts.path || '/').replace(/\/$/, '')}` : 'https://0.peerjs.com';
+  ticker.every(async () => {
+    const p = getPeer(); if (!p || p.destroyed) return;
+    let ok = false;
+    try {
+      const ac = new AbortController(), t = setTimeout(() => ac.abort(), 5000);
+      const r = await fetch(base + '/peerjs/id?ts=' + Date.now(), { cache: 'no-store', signal: ac.signal });
+      clearTimeout(t); ok = r.ok;
+    } catch {}
+    if (!ok) { if (!down) { down = true; onDown(); } return; }
+    if (down) { down = false; onBack(); }
+  }, 10000);
+}
 const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const randCode = (n = 6) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => CODE_CHARS[b % CODE_CHARS.length]).join('');
 const hubPeerId = (code) => PREFIX + code.toLowerCase();
@@ -26,6 +43,16 @@ const COCO = ['person','bicycle','car','motorcycle','airplane','bus','train','tr
 const COLORS = { person: '#3ddc97', dog: '#ffb020', cat: '#ffb020', car: '#5aa9ff', truck: '#5aa9ff' };
 const colorFor = (c) => COLORS[c] || '#c58aff';
 
+// Timers that keep running when the page is in the background (browsers slow down normal timers there)
+const ticker = (() => {
+  try {
+    const w = new Worker(URL.createObjectURL(new Blob(['const t={};onmessage=e=>{const m=e.data;if(m.cmd==="start"){t[m.id]=setInterval(()=>postMessage(m.id),m.ms)}else if(m.cmd==="stop"){clearInterval(t[m.id]);delete t[m.id]}}'], { type: 'text/javascript' })));
+    const cbs = {}; let n = 0;
+    w.onmessage = (e) => { const f = cbs[e.data]; if (f) f(); };
+    return { every(fn, ms) { const id = ++n; cbs[id] = fn; w.postMessage({ cmd: 'start', id, ms }); return id; }, clear(id) { delete cbs[id]; w.postMessage({ cmd: 'stop', id }); } };
+  } catch { return { every: (fn, ms) => setInterval(fn, ms), clear: (id) => clearInterval(id) }; }
+})();
+const loadScript = (src) => new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('Could not load ' + src)); document.head.appendChild(s); });
 function deviceLabel() {
   const u = navigator.userAgent;
   const os = /iPhone/.test(u) ? 'iPhone' : /iPad/.test(u) ? 'iPad' : /Android/.test(u) ? 'Android' : /Macintosh/.test(u) ? 'Mac' : /Windows/.test(u) ? 'Windows' : /Linux/.test(u) ? 'Linux' : 'Unknown device';
@@ -308,7 +335,7 @@ function startHub() {
       const h = linked[id] = Object.assign(linked[id] || { id, approved: false, cams: [], cfg: { all: { on: true, alert: false }, rules: [] } }, { name: String(m.name || 'Hub').slice(0, 24), dev: String(m.dev || '').slice(0, 40), conn, lastSeen: Date.now() });
       conn.hubId = id;
       try { conn.send(h.approved ? { type: 'link', ok: true } : { type: 'link', ok: false, pending: true }); } catch {}
-      if (h.approved) saveLinked();
+      if (h.approved) { saveLinked(); flushQueue(h); }
       renderLinked(); return;
     }
     const h = conn.hubId && linked[conn.hubId];
@@ -333,12 +360,38 @@ function startHub() {
       if (!m.q) raise(`${ev.text} (${h.name})`);
     }
   }
-  function allowHub(h) { h.approved = true; saveLinked(); try { h.conn && h.conn.send({ type: 'link', ok: true }); } catch {} renderLinked(); }
-  function forgetHub(h, msg) { try { h.conn && h.conn.send({ type: 'link', ok: false, msg: msg || 'The main hub removed this link.' }); setTimeout(() => { try { h.conn.close(); } catch {} }, 300); } catch {} delete linked[h.id]; saveLinked(); renderLinked(); }
-  const sendCmd = (h, payload) => { try { if (h.conn && h.conn.open) h.conn.send(Object.assign({ type: 'hubcmd' }, payload)); } catch {} };
+  function allowHub(h) { h.approved = true; saveLinked(); try { h.conn && h.conn.send({ type: 'link', ok: true }); } catch {} flushQueue(h); renderLinked(); }
+  function forgetHub(h, msg) { try { h.conn && h.conn.send({ type: 'link', ok: false, msg: msg || 'The main hub removed this link.' }); setTimeout(() => { try { h.conn.close(); } catch {} }, 300); } catch {} delete linked[h.id]; delete hubQueue[h.id]; saveQ(); saveLinked(); renderLinked(); }
+  const hubQueue = store.get('hubQueue', {});            // changes waiting for a hub that is away: hubId -> [cmd]
+  const saveQ = () => store.set('hubQueue', hubQueue);
+  function enqueue(h, c) {
+    const q = hubQueue[h.id] = hubQueue[h.id] || [];
+    const same = (x) => x.op === c.op && (x.camId || '') === (c.camId || '');
+    if (c.op === 'camopt' || c.op === 'allrule') { const e = q.find(same); if (e) { Object.assign(e, c); saveQ(); return; } }
+    else if (c.op === 'camrename' || c.op === 'hubname') { const i = q.findIndex(same); if (i >= 0) q.splice(i, 1); }
+    q.push(c); if (q.length > 50) q.shift(); saveQ();
+  }
+  function sendCmd(h, payload) {
+    if (hubOnline(h)) { try { h.conn.send(Object.assign({ type: 'hubcmd' }, payload)); return; } catch {} }
+    enqueue(h, payload); renderLinked();
+  }
+  function flushQueue(h) {
+    const q = hubQueue[h.id]; if (!q || !q.length || !h.conn || !h.conn.open) return;
+    delete hubQueue[h.id]; saveQ();
+    for (const c of q) { try { h.conn.send(Object.assign({ type: 'hubcmd' }, c)); } catch {} }
+    renderLinked();
+  }
+  function watchLinked() {
+    for (const h of Object.values(linked)) {
+      if (!h.approved) continue;
+      const on = hubOnline(h);
+      if (h.wasOn === undefined) { h.wasOn = on; continue; }
+      if (on !== h.wasOn) { h.wasOn = on; if (Date.now() - hubStarted > 20000) alertNow(on ? `${h.name} is back online` : `${h.name} went offline`, null); }
+    }
+  }
   function renderLinked() {
     const sec = $('linkedSec'), hubs = Object.values(linked);
-    sec.hidden = !hubs.length; if (!hubs.length) return;
+    sec.hidden = !hubs.length; if (!hubs.length) { $('linked').textContent = ''; return; }
     const fa = document.activeElement;
     if (fa && sec.contains(fa) && (fa.tagName === 'SELECT' || fa.tagName === 'INPUT')) return;   // don't disturb someone who is editing
     const frag = document.createDocumentFragment();
@@ -351,6 +404,8 @@ function startHub() {
       left.append(el('div', 'drole', 'Linked hub'), el('b', '', h.name), el('div', 'sub', h.dev + (h.approved && !on && h.lastSeen ? ' · last seen ' + ago(Date.now() - h.lastSeen) + ' ago' : '')));
       top.append(left, el('span', 'pill ' + (!h.approved ? '' : on ? 'ok' : 'bad'), !h.approved ? 'wants to link' : on ? 'online' : 'offline'));
       box.appendChild(top);
+      const waiting = (hubQueue[h.id] || []).length;
+      if (waiting) box.appendChild(el('div', 'sub', `⏳ ${waiting} change${waiting > 1 ? 's' : ''} will be sent when this hub is back online`));
       if (!h.approved) {
         const row = el('div', 'row');
         row.append(btn('Allow', () => allowHub(h)), btn('Deny', () => forgetHub(h, 'The main hub did not allow this link.'), 'ghost'));
@@ -360,9 +415,9 @@ function startHub() {
       const cfg = h.cfg, hs = el('div', 'ctl');
       hs.appendChild(el('h3', '', 'Hub settings'));
       hs.append(
-        btn('Rename hub', () => { const n = prompt('Hub name', h.name); if (n !== null && n.trim()) sendCmd(h, { op: 'hubname', name: n.trim() }); }, 'ghost', !on),
-        btn(cfg.all.on ? 'All detections: on' : 'All detections: off', () => sendCmd(h, { op: 'allrule', on: !cfg.all.on }), cfg.all.on ? 'on' : 'ghost', !on),
-        btn(cfg.all.alert ? 'Alert: on' : 'Alert: off', () => sendCmd(h, { op: 'allrule', alert: !cfg.all.alert }), cfg.all.alert ? 'on' : 'ghost', !on || !cfg.all.on));
+        btn('Rename hub', () => { const n = prompt('Hub name', h.name); if (n !== null && n.trim()) sendCmd(h, { op: 'hubname', name: n.trim() }); }, 'ghost', false),
+        btn(cfg.all.on ? 'All detections: on' : 'All detections: off', () => sendCmd(h, { op: 'allrule', on: !cfg.all.on }), cfg.all.on ? 'on' : 'ghost', false),
+        btn(cfg.all.alert ? 'Alert: on' : 'Alert: off', () => sendCmd(h, { op: 'allrule', alert: !cfg.all.alert }), cfg.all.alert ? 'on' : 'ghost', !cfg.all.on));
       box.appendChild(hs);
       // Rules
       const rs = el('div', 'ctl'); rs.appendChild(el('h3', '', 'Rules on this hub'));
@@ -370,13 +425,13 @@ function startHub() {
       if (!cfg.rules.length) rs.appendChild(el('span', 'sub', 'No custom rules.'));
       for (const r of cfg.rules) {
         const line = el('div', 'rl'); line.appendChild(el('span', '', `${r.count > 1 ? r.count + '+ ' : ''}${r.obj} for ${r.secs}s · ${camLabel(r.cam)}${r.zone ? ' · zone' : ''}`));
-        line.appendChild(btn('Delete', () => sendCmd(h, { op: 'ruledel', id: r.id }), 'ghost', !on)); rs.appendChild(line);
+        line.appendChild(btn('Delete', () => sendCmd(h, { op: 'ruledel', id: r.id }), 'ghost', false)); rs.appendChild(line);
       }
-      const fo = sel(all.map((c) => [c, c]), 'person', () => {}, !on), fc = el('input'), fs = el('input'), fcam = sel([['*', 'any camera']].concat(h.cams.map((c) => [c.id, c.name])), '*', () => {}, !on);
-      fc.type = 'number'; fc.min = 1; fc.max = 20; fc.value = 1; fc.title = 'count at least'; fs.type = 'number'; fs.min = 0; fs.max = 600; fs.step = 0.5; fs.value = 2; fs.title = 'seconds'; fc.disabled = fs.disabled = !on;
+      const fo = sel(all.map((c) => [c, c]), 'person', () => {}, false), fc = el('input'), fs = el('input'), fcam = sel([['*', 'any camera']].concat(h.cams.map((c) => [c.id, c.name])), '*', () => {}, false);
+      fc.type = 'number'; fc.min = 1; fc.max = 20; fc.value = 1; fc.title = 'count at least'; fs.type = 'number'; fs.min = 0; fs.max = 600; fs.step = 0.5; fs.value = 2; fs.title = 'seconds'; fc.disabled = fs.disabled = false;
       fo.onchange = null; fcam.onchange = null;
       rs.append(el('span', 'sub', 'Alert when'), fo, el('span', 'sub', 'count ≥'), fc, el('span', 'sub', 'for'), fs, el('span', 'sub', 's on'), fcam,
-        btn('Add rule', () => sendCmd(h, { op: 'ruleadd', obj: fo.value, count: +fc.value || 1, secs: +fs.value || 0, cam: fcam.value }), '', !on));
+        btn('Add rule', () => sendCmd(h, { op: 'ruleadd', obj: fo.value, count: +fc.value || 1, secs: +fs.value || 0, cam: fcam.value }), '', false));
       box.appendChild(rs);
       // Cameras
       const row = el('div', 'row');
@@ -388,12 +443,12 @@ function startHub() {
         const seen = c.seen.map(([k, v]) => `${v} ${k}`).join(', ');
         mt.append(el('div', 'sub', c.off ? 'offline' : (seen ? 'Seeing: ' + seen : 'Nothing detected')), el('div', 'sub', [c.bat != null ? `🔋${c.bat}%${c.chg ? '⚡' : ''}` : '', c.fps ? `${c.fps} fps` : ''].filter(Boolean).join(' · ')));
         m.appendChild(mt);
-        const mc = el('div', 'mc'), dis = !on || c.off;
+        const mc = el('div', 'mc'), dis = false;
         mc.append(
           sel([['environment', 'Back'], ['user', 'Front']], c.facing || 'environment', (v) => sendCmd(h, { op: 'camopt', camId: c.id, facing: v }), dis),
           sel([['2', '2/s'], ['5', '5/s'], ['10', '10/s']], String(c.cps || 5), (v) => sendCmd(h, { op: 'camopt', camId: c.id, fps: +v }), dis),
-          btn('Rename', () => { const n = prompt('Camera name', c.name); if (n !== null && n.trim()) sendCmd(h, { op: 'camrename', camId: c.id, name: n.trim() }); }, 'ghost', !on),
-          btn('Remove', () => { if (confirm(`Remove ${c.name} from ${h.name}? It will stop sending and disconnect.`)) sendCmd(h, { op: 'camremove', camId: c.id }); }, 'ghost', !on));
+          btn('Rename', () => { const n = prompt('Camera name', c.name); if (n !== null && n.trim()) sendCmd(h, { op: 'camrename', camId: c.id, name: n.trim() }); }, 'ghost', false),
+          btn('Remove', () => { if (confirm(`Remove ${c.name} from ${h.name}? It will stop sending and disconnect.`)) sendCmd(h, { op: 'camremove', camId: c.id }); }, 'ghost', false));
         m.appendChild(mc); row.appendChild(m);
       }
       box.appendChild(row);
@@ -406,9 +461,14 @@ function startHub() {
   function runCmd(m) {
     const cam = m.camId ? cams.get(String(m.camId)) : null;
     switch (m.op) {
-      case 'camopt': if (cam) { const p = {}; if ([2, 5, 10].includes(+m.fps)) p.fps = +m.fps; if (m.facing === 'user' || m.facing === 'environment') p.facing = m.facing; setCamOpt(cam, p); } break;
-      case 'camrename': if (cam && String(m.name || '').trim()) setCamName(cam, m.name); break;
-      case 'camremove': if (cam) removeCamNow(cam); break;
+      case 'camopt': {
+        const p = {}; if ([2, 5, 10].includes(+m.fps)) p.fps = +m.fps; if (m.facing === 'user' || m.facing === 'environment') p.facing = m.facing;
+        if (cam) setCamOpt(cam, p);
+        else if (m.camId) { const id = String(m.camId).slice(0, 40); camSettings[id] = Object.assign({ fps: 5, facing: 'environment' }, camSettings[id], p); store.set('camSettings', camSettings); }   // applied when that camera reconnects
+        break;
+      }
+      case 'camrename': if (String(m.name || '').trim()) { if (cam) setCamName(cam, m.name); else if (m.camId) { const id = String(m.camId).slice(0, 40); camNames[id] = String(m.name).trim().slice(0, 24); store.set('camNames', camNames); if (known[id]) { known[id].name = camNames[id]; store.set('known', known); } } } break;
+      case 'camremove': if (cam) removeCamNow(cam); else if (m.camId) { const id = String(m.camId).slice(0, 40); delete known[id]; delete camSettings[id]; store.set('known', known); store.set('camSettings', camSettings); } break;
       case 'hubname': { const n = String(m.name || '').trim().slice(0, 24); if (n) { $('hubName').value = n; store.set('hubName', n); } break; }
       case 'allrule': if (typeof m.on === 'boolean') allRule.on = m.on; if (typeof m.alert === 'boolean') allRule.alert = m.alert; saveAll(); break;
       case 'ruleadd': {
@@ -421,7 +481,7 @@ function startHub() {
     sendState();
   }
   // This hub as a linked (worker) hub, reporting to a main hub
-  let mainConn = null, linkOk = false, linkTimer, denied = false, mainCode = store.get('mainCode', '');
+  let lastMain = 0, mainConn = null, linkOk = false, linkTimer, denied = false, mainCode = store.get('mainCode', '');
   $('mainCode').value = mainCode;
   const setLink = (t, cls) => { $('linkState').textContent = t; $('linkState').className = 'pill ' + (cls || ''); };
   function connectMain() {
@@ -433,15 +493,25 @@ function startHub() {
     mainConn = c; linkOk = false;
     c.on('open', () => c.send({ type: 'hubhello', hubId: myHubId, name: hubName(), dev: deviceLabel() }));
     c.on('data', (m) => {
+      lastMain = Date.now();
+      if (m && m.type === 'ping') { c.pinged = true; return; }
       if (m && m.type === 'hubcmd') { if (linkOk && c === mainConn) runCmd(m); return; }
       if (!m || m.type !== 'link') return;
       if (m.ok) { linkOk = true; setLink('linked to ' + mainCode, 'ok'); $('linkMsg').textContent = 'Linked. This hub now reports its cameras and alerts to the main hub.'; sendState(); }
       else if (m.pending) { setLink('waiting for approval'); $('linkMsg').textContent = 'Waiting for the main hub to approve this hub. Open the main hub and tap Allow.'; }
       else { denied = true; linkOk = false; setLink('not allowed', 'bad'); $('linkMsg').textContent = m.msg || 'The main hub did not allow this link.'; }
     });
-    c.on('close', () => { if (mainConn === c) { mainConn = null; linkOk = false; } if (mainCode && !denied) { setLink('reconnecting…', 'bad'); clearTimeout(linkTimer); linkTimer = setTimeout(connectMain, 5000); } });
+    c.on('close', () => {
+      if (mainConn && mainConn !== c) return;                 // an older attempt closing late
+      mainConn = null; linkOk = false;
+      if (mainCode && !denied) { setLink('reconnecting…', 'bad'); clearTimeout(linkTimer); linkTimer = setTimeout(connectMain, 2000); }
+    });
     c.on('error', () => {});
-    setTimeout(() => { if (mainConn === c && !c.open) { try { c.close(); } catch {} } }, 10000);
+    setTimeout(() => {                                       // an attempt that never opens does not report closing: give up on it and try again
+      if (mainConn !== c || c.open) return;
+      mainConn = null; try { c.close(); } catch {}
+      if (mainCode && !denied) { setLink('reconnecting…', 'bad'); clearTimeout(linkTimer); linkTimer = setTimeout(connectMain, 2000); }
+    }, 10000);
   }
   $('linkBtn').onclick = () => {
     const v = $('mainCode').value.trim().toUpperCase();
@@ -464,11 +534,59 @@ function startHub() {
     });
     try { mainConn.send({ type: 'hubstate', name: hubName(), dev: deviceLabel(), cams: list, cfg: { all: { on: allRule.on, alert: allRule.alert }, rules: rules.map((r) => ({ id: r.id, obj: r.obj, count: r.count, secs: r.secs, cam: r.cam, zone: !!r.zone })) } }); } catch {}
   }
-  setInterval(sendState, 2000);
+  ticker.every(sendState, 2000);
+  // heartbeat: lets cameras and linked hubs notice quickly when this hub has gone away
+  ticker.every(() => {
+    for (const c of cams.values()) if (!c.offline && c.conn && c.conn.open) { try { c.conn.send({ type: 'ping' }); } catch {} }
+    for (const h of Object.values(linked)) if (h.approved && h.conn && h.conn.open) { try { h.conn.send({ type: 'ping' }); } catch {} }
+  }, 2000);
   function forwardEvent(ev, quiet) {
     if (!mainConn || !mainConn.open || !linkOk) return;
     try { mainConn.send({ type: 'hubevent', t: ev.t, text: ev.text, img: ev.img, q: quiet }); } catch {}
   }
+
+  // Object recognition runs here on the hub, on the pictures each camera streams in
+  let model = null;
+  const setModel = (t, cls) => { $('hubModel').textContent = t; $('hubModel').className = 'status ' + (cls || ''); };
+  (async () => {
+    try {
+      setModel('Recognition: loading model (about 18 MB, first time only)…');
+      if (!window.cocoSsd) { await loadScript('lib/tf.min.js'); await loadScript('lib/coco-ssd.min.js'); }
+      try { await tf.setBackend('webgl'); } catch { await tf.setBackend('cpu'); }
+      await tf.ready();
+      model = await cocoSsd.load({ base: 'lite_mobilenet_v2', modelUrl: 'model/model.json' });
+      setModel('Recognition: running on this hub');
+      kickDetect();
+    } catch (e) { setModel('Recognition could not start: ' + (e.message || e), 'bad'); }
+  })();
+  let detBusy = false, detTimer = null, rr = 0, lastDet = 0;
+  function kickDetect() { if (!detTimer && !detBusy) detTimer = setTimeout(detectNext, 0); }
+  async function detectNext() {
+    detTimer = null;
+    if (!model || detBusy) return;
+    const list = [...cams.values()].filter((c) => c.pending && !c.offline);
+    if (!list.length) return;
+    const cam = list[rr++ % list.length];                 // take cameras in turn, newest picture only
+    const f = cam.pending; cam.pending = null;
+    detBusy = true; lastDet = Date.now();
+    const t0 = performance.now();
+    try {
+      const img = f.img, W = img.naturalWidth || img.width, H = img.naturalHeight || img.height;
+      const preds = await model.detect(img, 20, 0.4);
+      const dets = preds.map((q) => ({ c: q.class, s: q.score, x: q.bbox[0] / W, y: q.bbox[1] / H, w: q.bbox[2] / W, h: q.bbox[3] / H }));
+      f.dets = dets;
+      if (cams.get(cam.id) === cam && !cam.offline) {
+        cam.dets = dets; cam.ms = Math.round(performance.now() - t0);
+        const now = Date.now(); cam.nDet = (cam.nDet || 0) + 1; if (!cam.fpsT) cam.fpsT = now;
+        if (now - cam.fpsT >= 2000) { cam.fps = Math.round(cam.nDet * 10000 / (now - cam.fpsT)) / 10; cam.nDet = 0; cam.fpsT = now; }
+        evaluate(cam); draw(cam); updateInfo(cam);
+      }
+    } catch (e) { console.warn(e); }
+    detBusy = false;
+    detTimer = setTimeout(detectNext, 15);                // a short pause keeps the page responsive
+  }
+  // normal timers slow down in background tabs; this nudges recognition along if it stalls
+  ticker.every(() => { if (model && !detBusy && Date.now() - lastDet > 1500) { clearTimeout(detTimer); detTimer = null; kickDetect(); } }, 1000);
 
   // Devices: this hub (master) and every camera (worker)
   const ago = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); if (s < 60) return s + ' s'; const m = Math.floor(s / 60); if (m < 60) return m + ' min ' + (s % 60) + ' s'; const h = Math.floor(m / 60); if (h < 24) return h + ' h ' + (m % 60) + ' min'; return Math.floor(h / 24) + ' d ' + (h % 24) + ' h'; };
@@ -507,7 +625,7 @@ function startHub() {
     box.replaceChildren(frag);
   }
   setInterval(renderDevices, 1000);
-  setInterval(renderLinked, 2000);
+  ticker.every(() => { watchLinked(); renderLinked(); }, 2000);
   setInterval(() => { for (const c of cams.values()) if (!c.offline) remember(c); }, 15000);
 
   // Camera tiles
@@ -681,10 +799,8 @@ function startHub() {
       if (m.type === 'hubhello' || m.type === 'hubstate' || m.type === 'hubevent') { handleHubMsg(conn, m); return; }
       if (!cam) return;
       cam.lastSeen = Date.now();
-      if (m.type === 'det' && Array.isArray(m.dets)) {
-        cam.dets = m.dets.slice(0, 50).map((d) => ({ c: String(d[0]), s: +d[1], x: +d[2], y: +d[3], w: +d[4], h: +d[5] }));
-        cam.fps = m.fps; cam.ms = m.ms;
-        evaluate(cam); draw(cam); updateInfo(cam);
+      if (m.type === 'det') {
+        // older phone pages sent their own detections; recognition now runs on the hub
       } else if (m.type === 'status') {
         cam.bat = Number.isFinite(m.bat) ? Math.round(m.bat) : null; cam.chg = !!m.chg;
         if (cam.bat != null && cam.bat <= 20 && !cam.chg && !cam.lowWarned) { cam.lowWarned = true; alertNow(`${cam.name} battery low (${cam.bat}%)`, null); }
@@ -696,7 +812,7 @@ function startHub() {
         while (cam.hist.length && f.t - cam.hist[0].t > 2500) cam.hist.shift();
         if (cam.rec && f.t - cam.rec.ev.t <= 3000) cam.rec.frames.push(f);
         const img = new Image();
-        img.onload = () => { cam.img = img; draw(cam); };
+        img.onload = () => { cam.img = img; f.img = img; cam.pending = f; draw(cam); kickDetect(); };
         img.src = m.img;
       }
     });
@@ -705,7 +821,7 @@ function startHub() {
       const h = conn.hubId && linked[conn.hubId]; if (h && h.conn === conn) { h.conn = null; renderLinked(); }
     });
   }
-  setInterval(() => {
+  ticker.every(() => {
     const now = Date.now();
     for (const cam of cams.values()) {
       if (!cam.offline && now - cam.lastSeen > 6000) {
@@ -718,6 +834,30 @@ function startHub() {
     }
   }, 1000);
 
+  let idRetries = 0, idWait = false;
+  function recoverHub() {
+    holdAwake();
+    if (!peer) return;
+    if (peer.destroyed) { if (!idWait) openPeer(); return; }
+    if (peer.disconnected) { try { peer.reconnect(); } catch {} return; }
+    if (mainConn && mainConn.open && mainConn.pinged && Date.now() - lastMain > 8000) { try { mainConn.close(); } catch {} return; }   // main hub went silent
+    if (mainCode && !mainConn && peer.open) connectMain();
+  }
+  ticker.every(recoverHub, 5000);
+  for (const ev of ['online', 'focus', 'pageshow']) window.addEventListener(ev, recoverHub);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') recoverHub(); });
+  // keep the hub's screen on so the tablet doesn't sleep
+  let hubWake = null;
+  async function holdAwake() {
+    if (!store.get('hubAwake', true) || !('wakeLock' in navigator) || document.visibilityState !== 'visible') return;
+    try { if (hubWake && !hubWake.released) return; hubWake = await navigator.wakeLock.request('screen'); } catch {}
+  }
+  const showAwake = () => { $('awakeBtn').textContent = 'Keep screen on: ' + (store.get('hubAwake', true) ? 'on' : 'off'); $('awakeBtn').hidden = !('wakeLock' in navigator); };
+  $('awakeBtn').onclick = () => { const v = !store.get('hubAwake', true); store.set('hubAwake', v); if (v) holdAwake(); else { try { hubWake && hubWake.release(); } catch {} } showAwake(); };
+  showAwake(); holdAwake();
+  watchSignal(() => peer,
+    () => { $('hubStatus').textContent = 'Pairing service unreachable. Cameras already connected keep working.'; },
+    () => { $('hubStatus').textContent = 'Pairing service back, reconnecting…'; try { peer.disconnect(); } catch {} });   // our 'disconnected' handler re-registers
   function openPeer() {
     $('hubCode').textContent = code; $('linkCodeShow').textContent = code;
     const url = baseUrl() + 'join=' + code;
@@ -725,12 +865,18 @@ function startHub() {
       const qr = $('hubQr'); qr.textContent = ''; const img = new Image(); img.src = src; img.alt = 'Scan to open camera mode'; qr.appendChild(img);
     }).catch(() => {});
     peer = new Peer(hubPeerId(code), peerOpts);
-    peer.on('open', () => { connectMain(); store.set('hubCode', code); $('hubStatus').textContent = cams.size ? $('hubStatus').textContent : 'Ready. Waiting for cameras.'; });
+    peer.on('open', () => { idRetries = 0; connectMain(); store.set('hubCode', code); $('hubStatus').textContent = cams.size ? $('hubStatus').textContent : 'Ready. Waiting for cameras.'; });
     peer.on('connection', onConn);
     peer.on('disconnected', () => { $('hubStatus').textContent = 'Signal lost, reconnecting…'; setTimeout(() => { if (!peer.destroyed) peer.reconnect(); }, 2000); });
     peer.on('error', (e) => {
       if (e.type === 'peer-unavailable' && mainCode) { $('linkMsg').textContent = 'Main hub not found. Check the code and that the main hub page is open. Retrying…'; setLink('main hub not found', 'bad'); clearTimeout(linkTimer); linkTimer = setTimeout(connectMain, 5000); return; }
-      if (e.type === 'unavailable-id') { peer.destroy(); code = randCode(); openPeer(); return; }
+      if (e.type === 'unavailable-id') {
+        // the pairing server may still hold our old registration for a few seconds: retry the same code before giving up on it
+        peer.destroy(); idWait = true;
+        if (idRetries++ < 30) setTimeout(() => { idWait = false; openPeer(); }, 2500);
+        else { idRetries = 0; idWait = false; code = randCode(); openPeer(); }
+        return;
+      }
       $('hubStatus').textContent = 'Connection problem: ' + e.type;
     });
   }
@@ -750,12 +896,11 @@ function startCamera() {
   $('joinCode').value = (qs.get('join') || store.get('joinCode', '')).toUpperCase();
   const defaultName = () => deviceLabel().split(' · ')[0];
   let facing = store.get('facing', 'environment'), batTimer;
-  let stream, model, peer, conn, running = false, wakeLock = null, reconnectTimer, frameTimer;
+  let stream, peer, conn, signalWatched = false, running = false, wakeLock = null, reconnectTimer, frameTimer, loopTimer, dogTimer, lastDial = 0, lastHub = 0;
   let fps = [2, 5, 10].includes(store.get('camFps', 5)) ? store.get('camFps', 5) : 5, fpsOut = 0, msOut = 0, frames = 0, fpsT = performance.now();
   const video = $('video');
   const hello = () => ({ type: 'hello', camId, name: defaultName(), dev: deviceLabel(), facing, fps, w: video.videoWidth, h: video.videoHeight });
   const msg = (t) => { $('camMsg').textContent = t; };
-  const loadScript = (src) => new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('Could not load ' + src)); document.head.appendChild(s); });
 
   async function openCamera() {
     stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: facing }, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 15 } } });
@@ -773,22 +918,14 @@ function startCamera() {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error('This browser cannot use the camera here. Open the page in Safari over https.');
       msg('Starting camera…');
       await openCamera();
-      if (!window.cocoSsd) {
-        msg('Loading recognition model (about 18 MB, first time only)…');
-        await loadScript('lib/tf.min.js');
-        await loadScript('lib/coco-ssd.min.js');
-      }
-      try { await tf.setBackend('webgl'); } catch { await tf.setBackend('cpu'); }
-      await tf.ready();
-      model = model || await cocoSsd.load({ base: 'lite_mobilenet_v2', modelUrl: 'model/model.json' });
       msg('');
       $('camSetup').hidden = true; $('camLive').hidden = false;
       running = true;
       keepAwake();
       connect(code);
-      loop();
-      frameTimer = setInterval(sendFrame, 250);
-      batTimer = setInterval(sendStatus, 30000);
+      frameTimer = ticker.every(sendFrame, Math.round(1000 / fps));
+      batTimer = ticker.every(sendStatus, 30000);
+      dogTimer = ticker.every(recoverCam, 4000);
     } catch (e) {
       msg((e && e.name === 'NotAllowedError') ? 'Camera permission was refused. Allow camera access for this site in Settings > Safari > Camera.' : String(e.message || e));
       stop();
@@ -801,7 +938,8 @@ function startCamera() {
     if (!peer || peer.destroyed) {
       peer = new Peer(undefined, peerOpts);
       peer.on('open', () => dial(code));
-      peer.on('disconnected', () => setTimeout(() => { if (running && !peer.destroyed) peer.reconnect(); }, 2000));
+      peer.on('disconnected', () => setTimeout(() => { if (running && peer && !peer.destroyed && peer.disconnected) peer.reconnect(); }, 2000));
+      if (!signalWatched) { signalWatched = true; watchSignal(() => (running ? peer : null), () => setConn('Pairing service unreachable, retrying…', 'bad'), () => { try { peer.disconnect(); } catch {} }); }
       peer.on('error', (e) => {
         setConn(e.type === 'peer-unavailable' ? 'Hub not found, retrying…' : 'Retrying (' + e.type + ')…', 'bad');
         retry(code);
@@ -809,17 +947,20 @@ function startCamera() {
     } else if (peer.open) dial(code);
   }
   function dial(code) {
+    lastDial = Date.now();
     setConn('Connecting to hub…');
     const c = peer.connect(hubPeerId(code), { serialization: 'binary', reliable: true });
     c.on('open', () => {
-      conn = c; setConn('Connected to hub ' + code, 'ok');
+      conn = c; lastHub = Date.now(); setConn('Connected to hub ' + code, 'ok');
       c.send(hello());
       sendFrame(); sendStatus();
     });
     c.on('data', (m) => {
+      lastHub = Date.now();
+      if (m && m.type === 'ping') { c.pinged = true; return; }
       if (!m || m.type !== 'cmd') return;
       if (m.cmd === 'config') {
-        if ([2, 5, 10].includes(+m.fps) && +m.fps !== fps) { fps = +m.fps; store.set('camFps', fps); }
+        if ([2, 5, 10].includes(+m.fps) && +m.fps !== fps) { fps = +m.fps; store.set('camFps', fps); if (running) { if (frameTimer) ticker.clear(frameTimer); frameTimer = ticker.every(sendFrame, Math.round(1000 / fps)); } }
         if ((m.facing === 'user' || m.facing === 'environment') && m.facing !== facing) switchCamera(m.facing);
       } else if (m.cmd === 'stop') { stop(); msg('This camera was removed from the hub.'); }
     });
@@ -848,45 +989,34 @@ function startCamera() {
   }
   function retry(code) { if (!running) return; clearTimeout(reconnectTimer); reconnectTimer = setTimeout(() => connect(code), 3000); }
 
-  async function loop() {
+  function recoverCam() {
     if (!running) return;
-    const t0 = performance.now();
-    try {
-      if (video.readyState >= 2 && video.videoWidth) {
-        const preds = await model.detect(video, 20, 0.4);
-        msOut = Math.round(performance.now() - t0);
-        const W = video.videoWidth, H = video.videoHeight;
-        if (conn && conn.open) {
-          conn.send({ type: 'det', t: Date.now(), fps: fpsOut, ms: msOut,
-            dets: preds.map((p) => [p.class, +p.score.toFixed(3), +(p.bbox[0] / W).toFixed(4), +(p.bbox[1] / H).toFixed(4), +(p.bbox[2] / W).toFixed(4), +(p.bbox[3] / H).toFixed(4)]) });
-        }
-        frames++;
-        const now = performance.now();
-        if (now - fpsT >= 2000) { fpsOut = Math.round(frames * 10000 / (now - fpsT)) / 10; frames = 0; fpsT = now; }
-      }
-    } catch (e) { console.warn(e); }
-    const wait = Math.max(0, 1000 / fps - (performance.now() - t0));
-    setTimeout(loop, wait);
+    if (peer && !peer.destroyed && peer.disconnected) { try { peer.reconnect(); } catch {} return; }
+    if (conn && conn.open && conn.pinged && Date.now() - lastHub > 7000) {   // hub went silent: drop the dead link and dial again
+      const dead = conn; conn = null; setConn('Hub not answering, reconnecting…', 'bad'); try { dead.close(); } catch {} retry(store.get('joinCode', '')); return;
+    }
+    if ((!conn || !conn.open) && Date.now() - lastDial > 8000) connect(store.get('joinCode', ''));
   }
+  for (const ev of ['online', 'pageshow', 'focus']) window.addEventListener(ev, () => { lastDial = 0; recoverCam(); });
   const snap = document.createElement('canvas');
   function sendFrame() {
     if (!conn || !conn.open || !video.videoWidth) return;
     if (conn.dataChannel && conn.dataChannel.bufferedAmount > 262144) return;
-    snap.width = 480; snap.height = Math.round(320 * video.videoHeight / video.videoWidth);
+    snap.width = 480; snap.height = Math.round(480 * video.videoHeight / video.videoWidth);
     snap.getContext('2d').drawImage(video, 0, 0, snap.width, snap.height);
-    conn.send({ type: 'frame', img: snap.toDataURL('image/jpeg', 0.5) });
+    conn.send({ type: 'frame', img: snap.toDataURL('image/jpeg', 0.6) });
   }
   async function keepAwake() {
     try { if ('wakeLock' in navigator) { wakeLock = await navigator.wakeLock.request('screen'); } } catch {}
   }
   document.addEventListener('visibilitychange', async () => {
     if (document.visibilityState !== 'visible' || !running) return;
-    keepAwake();
+    keepAwake(); lastDial = 0; recoverCam();
     const track = stream && stream.getVideoTracks()[0];
     if (!track || track.readyState === 'ended') { try { await openCamera(); } catch (e) { setConn('Camera stopped: ' + e.message, 'bad'); } }
   });
   function stop() {
-    running = false; clearInterval(frameTimer); clearInterval(batTimer); clearTimeout(reconnectTimer);
+    running = false; for (const t of [frameTimer, batTimer, loopTimer, dogTimer]) if (t) ticker.clear(t); clearTimeout(reconnectTimer);
     try { stream && stream.getTracks().forEach((t) => t.stop()); } catch {}
     try { conn && conn.close(); } catch {}
     try { peer && peer.destroy(); } catch {}

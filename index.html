@@ -21,14 +21,14 @@
   <div class="roles">
     <button id="pickHub" class="role">
       <strong>Hub</strong>
-      <span>Use on the tablet. Shows every camera, runs your rules, sounds alerts.</span>
+      <span>Use on the tablet. Recognises objects for every camera, runs your rules, sounds alerts. Link several hubs to one main hub.</span>
     </button>
     <button id="pickCam" class="role">
       <strong>Camera</strong>
-      <span>Use on the iPhone. Recognises objects on the phone and sends what it sees to the hub.</span>
+      <span>Use on the iPhone. Streams its camera to the hub, which does the recognising.</span>
     </button>
   </div>
-  <p class="fine">Video stays on your devices. Only detections and a small preview image travel to the hub, phone to tablet.</p>
+  <p class="fine">Video stays on your devices. Each camera sends pictures straight to its hub over your network, and the hub does the recognising.</p>
 </main>
 
 <!-- Hub -->
@@ -39,12 +39,14 @@
         <div class="label">Pairing code</div>
         <div id="hubCode" class="code">······</div>
         <div id="hubStatus" class="status">Connecting…</div>
+        <div id="hubModel" class="status"></div>
       </div>
       <div id="hubQr" class="qr" aria-label="QR code to open camera mode"></div>
     </div>
     <div class="hubActions">
       <button id="soundBtn" class="btn">Turn on alert sound</button>
       <button id="testAlert" class="btn ghost">Test alert</button>
+      <button id="awakeBtn" class="btn ghost" type="button">Keep screen on: on</button>
     </div>
   </section>
 

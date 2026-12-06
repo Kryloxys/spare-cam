@@ -126,3 +126,4 @@ input[type=number]{width:80px}
 .mini .mc{display:flex;gap:6px;flex-wrap:wrap;padding:0 8px 8px}
 .mini .mc select{max-width:92px}
 .lhub button:disabled,.lhub select:disabled{opacity:.5}
+.status.bad{color:var(--bad)}
