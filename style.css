@@ -83,3 +83,14 @@ input[type=number]{width:80px}
 .notif summary{cursor:pointer;font-weight:600;min-height:32px;display:flex;align-items:center;gap:10px}
 .notif code{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:2px 8px;word-break:break-all;user-select:all}
 .steps{padding-left:20px;color:var(--quiet)}
+
+.devices{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px}
+.dev{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px;display:flex;flex-direction:column;gap:6px}
+.dev.master{border-color:var(--accent)}
+.dev.off{opacity:.6}
+.dev .top{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.dev .role{font-size:12px;color:var(--quiet);text-transform:uppercase;letter-spacing:.8px}
+.dev b{font-size:16px}
+.dev dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:2px 12px;font-size:13px}
+.dev dt{color:var(--quiet)}
+.dev dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
