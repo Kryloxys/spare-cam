@@ -46,6 +46,8 @@ function startHub() {
   const ruleState = new Map();     // ruleId|camId -> {since, lastFire}
   let rules = store.get('rules', null) || [{ id: 'r1', obj: 'person', count: 1, secs: 2, cam: '*', zone: null }];
   let drawingRule = null;
+  const camNames = store.get('camNames', {});
+  let events = store.get('events', []);
   let audio = null;
   const COOLDOWN = 20000;
 
@@ -116,23 +118,45 @@ function startHub() {
   }
   $('testAlert').onclick = () => alertNow('Test alert', null);
 
-  // Events
-  let bannerTimer;
+  // Events (kept between visits; photos kept for the newest 20)
+  let bannerTimer, viewing = null;
+  function saveEvents() { store.set('events', events.slice(0, 40).map((e, i) => (i < 20 ? e : { ...e, img: null }))); }
+  function renderEvents() {
+    const evs = $('events'); evs.textContent = '';
+    if (!events.length) { evs.innerHTML = '<li class="empty">No alerts yet.</li>'; return; }
+    for (const e of events) {
+      const li = document.createElement('li'); li.className = 'ev';
+      if (e.img) { li.tabIndex = 0; li.setAttribute('role', 'button'); li.onclick = () => openViewer(e); li.onkeydown = (k) => { if (k.key === 'Enter') openViewer(e); }; }
+      const body = document.createElement('div');
+      const t = document.createElement('div'); t.textContent = e.text; t.style.fontWeight = '600';
+      const w = document.createElement('div'); w.className = 'when'; w.textContent = new Date(e.t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' });
+      body.append(t, w);
+      if (e.img) { const img = document.createElement('img'); img.alt = ''; img.src = e.img; li.append(img, body); }
+      else { li.style.gridTemplateColumns = '1fr'; li.append(body); }
+      evs.appendChild(li);
+    }
+  }
+  function openViewer(e) {
+    viewing = e;
+    $('viewImg').src = e.img;
+    $('viewCap').textContent = `${e.text} · ${new Date(e.t).toLocaleString()}`;
+    $('viewSave').href = e.img; $('viewSave').download = 'alert-' + new Date(e.t).toISOString().replace(/[:.]/g, '-') + '.jpg';
+    $('viewer').showModal();
+  }
+  $('viewClose').onclick = () => $('viewer').close();
+  $('viewer').addEventListener('click', (e) => { if (e.target === $('viewer')) $('viewer').close(); });
+  $('viewDel').onclick = () => { events = events.filter((x) => x !== viewing); saveEvents(); renderEvents(); $('viewer').close(); };
+  $('evClear').onclick = () => { if (events.length && confirm('Clear all alerts and photos?')) { events = []; saveEvents(); renderEvents(); } };
   function alertNow(text, cam) {
-    const evs = $('events');
-    if (evs.querySelector('.empty')) evs.textContent = '';
-    const li = document.createElement('li'); li.className = 'ev';
-    const img = document.createElement('img'); img.alt = '';
-    if (cam && cam.canvas.width) {
-      const s = document.createElement('canvas'); s.width = 224; s.height = Math.round(224 * cam.canvas.height / cam.canvas.width);
+    let img = null;
+    if (cam && cam.canvas && cam.canvas.width && cam.img) {
+      const s = document.createElement('canvas'); s.width = 480; s.height = Math.round(480 * cam.canvas.height / cam.canvas.width);
       s.getContext('2d').drawImage(cam.canvas, 0, 0, s.width, s.height);
-      img.src = s.toDataURL('image/jpeg', 0.7);
-    } else { img.style.display = 'none'; li.style.gridTemplateColumns = '1fr'; }
-    const body = document.createElement('div');
-    const t = document.createElement('div'); t.textContent = text; t.style.fontWeight = '600';
-    const w = document.createElement('div'); w.className = 'when'; w.textContent = new Date().toLocaleTimeString();
-    body.append(t, w); li.append(img, body); evs.prepend(li);
-    while (evs.children.length > 100) evs.lastChild.remove();
+      img = s.toDataURL('image/jpeg', 0.7);
+    }
+    events.unshift({ t: Date.now(), text, img });
+    if (events.length > 100) events.length = 100;
+    saveEvents(); renderEvents();
     const b = $('banner'); b.textContent = text; b.hidden = false;
     clearTimeout(bannerTimer); bannerTimer = setTimeout(() => { b.hidden = true; }, 6000);
     beep();
@@ -150,7 +174,12 @@ function startHub() {
     const stat = document.createElement('span');
     info.append(name, stat);
     const seen = document.createElement('div'); seen.className = 'tileSeen';
-    tile.append(canvas, info, seen); grid.appendChild(tile);
+    const btns = document.createElement('div'); btns.className = 'tileBtns';
+    const mk = (label, fn) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'btn ghost small'; b.textContent = label; b.onclick = fn; btns.appendChild(b); };
+    mk('Rename', () => renameCam(cam));
+    mk('Flip camera', () => { if (cam.conn && cam.conn.open && !cam.offline) cam.conn.send({ type: 'cmd', cmd: 'flip' }); else alert('That camera is offline.'); });
+    mk('Remove', () => removeCam(cam));
+    tile.append(canvas, info, seen, btns); grid.appendChild(tile);
     Object.assign(cam, { tile, canvas, ctx: canvas.getContext('2d'), nameEl: name, statEl: stat, seenEl: seen });
     // zone drawing
     let start = null, cur = null;
@@ -165,6 +194,22 @@ function startHub() {
       drawingRule = null; saveRules();
     });
   }
+  function renameCam(cam) {
+    const n = prompt('Camera name', cam.name);
+    if (n === null) return;
+    cam.name = n.trim().slice(0, 24) || cam.name;
+    camNames[cam.id] = cam.name; store.set('camNames', camNames);
+    updateInfo(cam); renderCamOptions(); renderRules();
+  }
+  function removeCam(cam) {
+    if (!confirm(`Remove ${cam.name}? It will stop sending and disconnect.`)) return;
+    try { if (cam.conn && cam.conn.open) { cam.conn.send({ type: 'cmd', cmd: 'stop' }); setTimeout(() => { try { cam.conn.close(); } catch {} }, 300); } } catch {}
+    cam.tile.remove(); cams.delete(cam.id);
+    for (const k of [...ruleState.keys()]) if (k.endsWith('|' + cam.id)) ruleState.delete(k);
+    if (!cams.size) $('grid').innerHTML = '<p class="empty">No cameras yet. On the iPhone, scan the QR code or open this page, pick Camera and enter the code.</p>';
+    renderCamOptions(); renderRules(); setStatus();
+  }
+  function setStatus() { $('hubStatus').textContent = cams.size ? `${[...cams.values()].filter((c) => !c.offline).length} camera(s) connected` : 'Ready. Waiting for cameras.'; }
   const rect = (a, b) => ({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) });
   function draw(cam) {
     if (!cam.ctx) return;
@@ -195,7 +240,7 @@ function startHub() {
   function redrawAll() { for (const c of cams.values()) draw(c); }
   function updateInfo(cam) {
     cam.nameEl.textContent = cam.name;
-    cam.statEl.textContent = cam.offline ? 'offline' : `${cam.fps ?? '–'} fps · ${cam.ms ?? '–'} ms`;
+    cam.statEl.textContent = cam.offline ? 'offline' : `${cam.bat != null ? '🔋' + cam.bat + '%' + (cam.chg ? '⚡' : '') + ' · ' : ''}${cam.fps ?? '–'} fps · ${cam.ms ?? '–'} ms`;
     const counts = {};
     for (const d of cam.dets) counts[d.c] = (counts[d.c] || 0) + 1;
     const s = Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(', ');
@@ -237,13 +282,13 @@ function startHub() {
       if (m.type === 'hello') {
         const id = String(m.camId || conn.peer).slice(0, 40);
         cam = cams.get(id) || { id, dets: [] };
-        cam.name = String(m.name || 'Camera').slice(0, 24);
+        cam.name = camNames[id] || String(m.name || 'Camera').slice(0, 24);
         if (cam.conn && cam.conn !== conn) try { cam.conn.close(); } catch {}
         cam.conn = conn; cam.lastSeen = Date.now();
         const wasOffline = cam.offline; cam.offline = false;
         cams.set(id, cam); ensureTile(cam); cam.tile.classList.remove('offline');
         renderCamOptions(); renderRules(); updateInfo(cam); draw(cam);
-        $('hubStatus').textContent = `${[...cams.values()].filter((c) => !c.offline).length} camera(s) connected`;
+        setStatus();
         if (wasOffline) alertNow(`${cam.name} is back online`, null);
         return;
       }
@@ -253,6 +298,11 @@ function startHub() {
         cam.dets = m.dets.slice(0, 50).map((d) => ({ c: String(d[0]), s: +d[1], x: +d[2], y: +d[3], w: +d[4], h: +d[5] }));
         cam.fps = m.fps; cam.ms = m.ms;
         evaluate(cam); draw(cam); updateInfo(cam);
+      } else if (m.type === 'status') {
+        cam.bat = Number.isFinite(m.bat) ? Math.round(m.bat) : null; cam.chg = !!m.chg;
+        if (cam.bat != null && cam.bat <= 20 && !cam.chg && !cam.lowWarned) { cam.lowWarned = true; alertNow(`${cam.name} battery low (${cam.bat}%)`, null); }
+        if (cam.bat == null || cam.chg || cam.bat > 30) cam.lowWarned = false;
+        updateInfo(cam);
       } else if (m.type === 'frame' && typeof m.img === 'string' && m.img.startsWith('data:image/jpeg')) {
         const img = new Image();
         img.onload = () => { cam.img = img; draw(cam); };
@@ -290,6 +340,7 @@ function startHub() {
     });
   }
   renderRules();
+  renderEvents();
   openPeer();
 }
 
@@ -301,6 +352,8 @@ function startCamera() {
   $('joinCode').value = (qs.get('join') || store.get('joinCode', '')).toUpperCase();
   $('camName').value = store.get('camName', 'iPhone');
   $('camFps').value = String(store.get('camFps', 5));
+  let facing = store.get('facing', 'environment'), batTimer;
+  $('camFace').value = facing;
   let stream, model, peer, conn, running = false, wakeLock = null, reconnectTimer, frameTimer;
   let fps = +$('camFps').value, fpsOut = 0, msOut = 0, frames = 0, fpsT = performance.now();
   const video = $('video'), overlay = $('overlay'), octx = overlay.getContext('2d');
@@ -308,7 +361,7 @@ function startCamera() {
   const loadScript = (src) => new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('Could not load ' + src)); document.head.appendChild(s); });
 
   async function openCamera() {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'environment', width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 15 } } });
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: facing }, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 15 } } });
     video.srcObject = stream;
     await video.play().catch(() => {});
     await new Promise((r) => { if (video.videoWidth) r(); else video.onloadedmetadata = () => r(); });
@@ -318,7 +371,7 @@ function startCamera() {
     const code = $('joinCode').value.trim().toUpperCase();
     if (!/^[A-Z0-9]{6}$/.test(code)) { msg('Enter the 6-character code shown on the hub.'); return; }
     store.set('joinCode', code); store.set('camName', $('camName').value.trim() || 'iPhone'); store.set('camFps', +$('camFps').value);
-    fps = +$('camFps').value;
+    fps = +$('camFps').value; facing = $('camFace').value; store.set('facing', facing);
     $('startCam').disabled = true;
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error('This browser cannot use the camera here. Open the page in Safari over https.');
@@ -339,6 +392,7 @@ function startCamera() {
       connect(code);
       loop();
       frameTimer = setInterval(sendFrame, 1000);
+      batTimer = setInterval(sendStatus, 30000);
     } catch (e) {
       msg((e && e.name === 'NotAllowedError') ? 'Camera permission was refused. Allow camera access for this site in Settings > Safari > Camera.' : String(e.message || e));
       stop();
@@ -364,11 +418,38 @@ function startCamera() {
     c.on('open', () => {
       conn = c; setConn('Connected to hub', 'ok');
       c.send({ type: 'hello', camId, name: store.get('camName', 'iPhone'), w: video.videoWidth, h: video.videoHeight });
-      sendFrame();
+      sendFrame(); sendStatus();
+    });
+    c.on('data', (m) => {
+      if (!m || m.type !== 'cmd') return;
+      if (m.cmd === 'flip') flipCamera();
+      else if (m.cmd === 'stop') { stop(); msg('This camera was removed from the hub.'); }
     });
     c.on('close', () => { if (conn === c) conn = null; setConn('Hub disconnected, retrying…', 'bad'); retry(code); });
     c.on('error', () => { if (conn === c) conn = null; retry(code); });
   }
+  async function sendStatus() {
+    if (!conn || !conn.open || !navigator.getBattery) return;
+    try { const b = await navigator.getBattery(); conn.send({ type: 'status', bat: b.level * 100, chg: b.charging }); } catch {}
+  }
+  let flipping = false;
+  async function flipCamera() {
+    if (flipping || !running) return;
+    flipping = true;
+    const prev = facing, oldStream = stream;
+    facing = facing === 'environment' ? 'user' : 'environment';
+    try {
+      oldStream && oldStream.getTracks().forEach((t) => t.stop());
+      await openCamera();
+      store.set('facing', facing);
+      if (conn && conn.open) conn.send({ type: 'hello', camId, name: store.get('camName', 'iPhone'), w: video.videoWidth, h: video.videoHeight });
+    } catch (e) {
+      facing = prev;
+      try { await openCamera(); } catch {}
+      setConn('Could not switch camera', 'bad');
+    } finally { flipping = false; }
+  }
+  $('flipBtn').onclick = flipCamera;
   function retry(code) { if (!running) return; clearTimeout(reconnectTimer); reconnectTimer = setTimeout(() => connect(code), 3000); }
 
   async function loop() {
@@ -422,7 +503,7 @@ function startCamera() {
     if (!track || track.readyState === 'ended') { try { await openCamera(); } catch (e) { setConn('Camera stopped: ' + e.message, 'bad'); } }
   });
   function stop() {
-    running = false; clearInterval(frameTimer); clearTimeout(reconnectTimer);
+    running = false; clearInterval(frameTimer); clearInterval(batTimer); clearTimeout(reconnectTimer);
     try { stream && stream.getTracks().forEach((t) => t.stop()); } catch {}
     try { conn && conn.close(); } catch {}
     try { peer && peer.destroy(); } catch {}

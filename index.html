@@ -77,7 +77,7 @@
       <p class="fine">Tip: tap “Draw zone” on a rule, then drag a box on a camera tile to limit the rule to that area.</p>
     </div>
     <div>
-      <h2>Events</h2>
+      <div class="evHead"><h2>Events</h2><button id="evClear" class="btn ghost small" type="button">Clear all</button></div>
       <ol id="events" class="events"><li class="empty">No alerts yet.</li></ol>
     </div>
   </section>
@@ -91,6 +91,9 @@
     </label>
     <label>Camera name
       <input id="camName" maxlength="24" value="iPhone">
+    </label>
+    <label>Which camera on this device
+      <select id="camFace"><option value="environment">Back camera</option><option value="user">Front camera</option></select>
     </label>
     <label>Checks per second
       <select id="camFps"><option>2</option><option selected>5</option><option>10</option></select>
@@ -110,6 +113,7 @@
       <span id="camSeen" class="pill">nothing seen</span>
     </div>
     <div class="hubActions">
+      <button id="flipBtn" class="btn ghost">Flip camera</button>
       <button id="dimBtn" class="btn">Dim screen</button>
       <button id="stopCam" class="btn ghost">Stop</button>
     </div>
@@ -117,6 +121,16 @@
   </section>
   <div id="dim" class="dim" hidden><span>Camera running. Tap to wake.</span></div>
 </main>
+
+<dialog id="viewer" class="viewer">
+  <img id="viewImg" alt="Alert snapshot">
+  <div id="viewCap" class="viewCap"></div>
+  <div class="hubActions">
+    <a id="viewSave" class="btn" download="alert.jpg">Save photo</a>
+    <button id="viewDel" class="btn ghost" type="button">Delete</button>
+    <button id="viewClose" class="btn ghost" type="button">Close</button>
+  </div>
+</dialog>
 
 <script src="lib/peerjs.min.js"></script>
 <script src="lib/qrcode.min.js"></script>

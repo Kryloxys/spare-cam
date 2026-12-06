@@ -67,3 +67,14 @@ input[type=number]{width:80px}
 .camLive .hubActions{justify-content:center}
 .dim{position:fixed;inset:0;background:#000;z-index:10;display:flex;align-items:flex-end;justify-content:center;padding-bottom:40px}
 .dim span{color:#333;font-size:13px}
+
+.evHead{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.ev{cursor:pointer}
+.ev:focus-visible{outline:2px solid var(--accent)}
+.tileBtns{display:flex;gap:8px;padding:0 12px 12px;flex-wrap:wrap}
+.viewer{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:14px;padding:14px;max-width:min(92vw,720px)}
+.viewer::backdrop{background:rgba(0,0,0,.75)}
+.viewer img{display:block;width:100%;border-radius:8px;background:#000}
+.viewCap{margin:10px 0;color:var(--quiet)}
+.viewer .btn{text-decoration:none;display:inline-flex;align-items:center}
+.bat{color:var(--warn)}
