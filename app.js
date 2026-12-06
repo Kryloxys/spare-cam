@@ -295,7 +295,7 @@ function startHub() {
   // Hub linking: other hubs report to this one (main), and this hub can report to a main hub
   const myHubId = store.get('hubId', null) || ('hub-' + randCode(10)); store.set('hubId', myHubId);
   const linked = store.get('linkedHubs', {});            // hubs linked to this one: id -> {id, name, dev, approved, t}
-  for (const h of Object.values(linked)) { h.cams = []; h.conn = null; h.lastSeen = h.t || 0; }
+  for (const h of Object.values(linked)) { h.cams = []; h.conn = null; h.lastSeen = h.t || 0; h.cfg = { all: { on: true, alert: false }, rules: [] }; }
   const saveLinked = () => store.set('linkedHubs', Object.fromEntries(Object.entries(linked).filter(([, h]) => h.approved).map(([k, h]) => [k, { id: h.id, name: h.name, dev: h.dev, approved: true, t: h.lastSeen || 0 }])));
   const hubOnline = (h) => !!(h.approved && h.conn && h.conn.open && Date.now() - (h.lastSeen || 0) < 8000);
   const hubName = () => ($('hubName').value.trim() || deviceLabel()).slice(0, 24);
@@ -305,7 +305,7 @@ function startHub() {
     if (m.type === 'hubhello') {
       const id = String(m.hubId || '').slice(0, 40); if (!id) return;
       if (id === myHubId) { try { conn.send({ type: 'link', ok: false, msg: 'That is this same hub. Enter the main hub\'s code.' }); } catch {} return; }
-      const h = linked[id] = Object.assign(linked[id] || { id, approved: false, cams: [] }, { name: String(m.name || 'Hub').slice(0, 24), dev: String(m.dev || '').slice(0, 40), conn, lastSeen: Date.now() });
+      const h = linked[id] = Object.assign(linked[id] || { id, approved: false, cams: [], cfg: { all: { on: true, alert: false }, rules: [] } }, { name: String(m.name || 'Hub').slice(0, 24), dev: String(m.dev || '').slice(0, 40), conn, lastSeen: Date.now() });
       conn.hubId = id;
       try { conn.send(h.approved ? { type: 'link', ok: true } : { type: 'link', ok: false, pending: true }); } catch {}
       if (h.approved) saveLinked();
@@ -323,6 +323,9 @@ function startHub() {
         seen: c.seen && typeof c.seen === 'object' ? Object.entries(c.seen).slice(0, 10).map(([k, v]) => [String(k).slice(0, 30), +v || 0]) : [],
         thumb: okImg(c.thumb, 60000) ? c.thumb : (h.cams.find((o) => o.id === String(c.id))?.thumb || null),
       }));
+      const cf = m.cfg && typeof m.cfg === 'object' ? m.cfg : {};
+      h.cfg = { all: { on: !!(cf.all && cf.all.on), alert: !!(cf.all && cf.all.alert) },
+        rules: (Array.isArray(cf.rules) ? cf.rules : []).slice(0, 30).map((r) => ({ id: String(r.id || '').slice(0, 40), obj: String(r.obj || '').slice(0, 30), count: +r.count || 1, secs: +r.secs || 0, cam: String(r.cam || '*').slice(0, 40), zone: !!r.zone })) };
       renderLinked();
     } else if (m.type === 'hubevent') {
       const ev = { t: +m.t || Date.now(), text: String(m.text || '').slice(0, 120), img: okImg(m.img, 200000) ? m.img : null, hub: h.name };
@@ -332,35 +335,90 @@ function startHub() {
   }
   function allowHub(h) { h.approved = true; saveLinked(); try { h.conn && h.conn.send({ type: 'link', ok: true }); } catch {} renderLinked(); }
   function forgetHub(h, msg) { try { h.conn && h.conn.send({ type: 'link', ok: false, msg: msg || 'The main hub removed this link.' }); setTimeout(() => { try { h.conn.close(); } catch {} }, 300); } catch {} delete linked[h.id]; saveLinked(); renderLinked(); }
+  const sendCmd = (h, payload) => { try { if (h.conn && h.conn.open) h.conn.send(Object.assign({ type: 'hubcmd' }, payload)); } catch {} };
   function renderLinked() {
     const sec = $('linkedSec'), hubs = Object.values(linked);
     sec.hidden = !hubs.length; if (!hubs.length) return;
-    const frag = document.createDocumentFragment(), el = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
+    const fa = document.activeElement;
+    if (fa && sec.contains(fa) && (fa.tagName === 'SELECT' || fa.tagName === 'INPUT')) return;   // don't disturb someone who is editing
+    const frag = document.createDocumentFragment();
+    const el = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
+    const btn = (label, fn, cls, dis) => { const b = el('button', 'btn small' + (cls ? ' ' + cls : ''), label); b.type = 'button'; b.disabled = !!dis; b.onclick = fn; return b; };
+    const sel = (opts, val, fn, dis) => { const s2 = el('select'); for (const [v, t] of opts) { const o = el('option', '', t); o.value = v; s2.appendChild(o); } s2.value = val; s2.disabled = !!dis; s2.onchange = () => { fn(s2.value); s2.blur(); }; return s2; };
     for (const h of hubs) {
       const on = hubOnline(h), box = el('div', 'lhub' + (h.approved && !on ? ' off' : ''));
-      const top = el('div', 'top'), left = el('div'); left.append(el('div', 'drole', 'Linked hub'), el('b', '', h.name), el('div', 'sub', h.dev + (h.approved && !on && h.lastSeen ? ' · last seen ' + ago(Date.now() - h.lastSeen) + ' ago' : '')));
-      const pill = el('span', 'pill ' + (!h.approved ? '' : on ? 'ok' : 'bad'), !h.approved ? 'wants to link' : on ? 'online' : 'offline');
-      top.append(left, pill); box.appendChild(top);
-      const row = el('div', 'row');
+      const top = el('div', 'top'), left = el('div');
+      left.append(el('div', 'drole', 'Linked hub'), el('b', '', h.name), el('div', 'sub', h.dev + (h.approved && !on && h.lastSeen ? ' · last seen ' + ago(Date.now() - h.lastSeen) + ' ago' : '')));
+      top.append(left, el('span', 'pill ' + (!h.approved ? '' : on ? 'ok' : 'bad'), !h.approved ? 'wants to link' : on ? 'online' : 'offline'));
+      box.appendChild(top);
       if (!h.approved) {
-        const a = el('button', 'btn small', 'Allow'); a.type = 'button'; a.onclick = () => allowHub(h);
-        const d = el('button', 'btn ghost small', 'Deny'); d.type = 'button'; d.onclick = () => forgetHub(h, 'The main hub did not allow this link.');
-        row.append(a, d);
-      } else {
-        if (!h.cams.length) row.appendChild(el('span', 'sub', 'No cameras reported yet.'));
-        for (const c of h.cams) {
-          const m = el('div', 'mini' + (c.off || !on ? ' off' : ''));
-          if (c.thumb) { const i = new Image(); i.src = c.thumb; i.alt = ''; m.appendChild(i); } else m.appendChild(el('div', 'ph', 'no picture'));
-          const mt = el('div', 'mt'); mt.append(el('b', '', c.name));
-          const seen = c.seen.map(([k, v]) => `${v} ${k}`).join(', ');
-          mt.append(el('div', 'sub', c.off ? 'offline' : (seen ? 'Seeing: ' + seen : 'Nothing detected')), el('div', 'sub', [c.bat != null ? `🔋${c.bat}%${c.chg ? '⚡' : ''}` : '', c.fps ? `${c.fps} fps` : ''].filter(Boolean).join(' · ')));
-          m.appendChild(mt); row.appendChild(m);
-        }
-        const f = el('button', 'btn ghost small', 'Unlink this hub'); f.type = 'button'; f.onclick = () => { if (confirm(`Unlink ${h.name}? It will have to be approved again.`)) forgetHub(h); }; box.appendChild(row); box.appendChild(f); frag.appendChild(box); continue;
+        const row = el('div', 'row');
+        row.append(btn('Allow', () => allowHub(h)), btn('Deny', () => forgetHub(h, 'The main hub did not allow this link.'), 'ghost'));
+        box.appendChild(row); frag.appendChild(box); continue;
       }
-      box.appendChild(row); frag.appendChild(box);
+      // Hub settings
+      const cfg = h.cfg, hs = el('div', 'ctl');
+      hs.appendChild(el('h3', '', 'Hub settings'));
+      hs.append(
+        btn('Rename hub', () => { const n = prompt('Hub name', h.name); if (n !== null && n.trim()) sendCmd(h, { op: 'hubname', name: n.trim() }); }, 'ghost', !on),
+        btn(cfg.all.on ? 'All detections: on' : 'All detections: off', () => sendCmd(h, { op: 'allrule', on: !cfg.all.on }), cfg.all.on ? 'on' : 'ghost', !on),
+        btn(cfg.all.alert ? 'Alert: on' : 'Alert: off', () => sendCmd(h, { op: 'allrule', alert: !cfg.all.alert }), cfg.all.alert ? 'on' : 'ghost', !on || !cfg.all.on));
+      box.appendChild(hs);
+      // Rules
+      const rs = el('div', 'ctl'); rs.appendChild(el('h3', '', 'Rules on this hub'));
+      const camLabel = (id) => id === '*' ? 'any camera' : ((h.cams.find((c) => c.id === id) || {}).name || 'saved camera');
+      if (!cfg.rules.length) rs.appendChild(el('span', 'sub', 'No custom rules.'));
+      for (const r of cfg.rules) {
+        const line = el('div', 'rl'); line.appendChild(el('span', '', `${r.count > 1 ? r.count + '+ ' : ''}${r.obj} for ${r.secs}s · ${camLabel(r.cam)}${r.zone ? ' · zone' : ''}`));
+        line.appendChild(btn('Delete', () => sendCmd(h, { op: 'ruledel', id: r.id }), 'ghost', !on)); rs.appendChild(line);
+      }
+      const fo = sel(all.map((c) => [c, c]), 'person', () => {}, !on), fc = el('input'), fs = el('input'), fcam = sel([['*', 'any camera']].concat(h.cams.map((c) => [c.id, c.name])), '*', () => {}, !on);
+      fc.type = 'number'; fc.min = 1; fc.max = 20; fc.value = 1; fc.title = 'count at least'; fs.type = 'number'; fs.min = 0; fs.max = 600; fs.step = 0.5; fs.value = 2; fs.title = 'seconds'; fc.disabled = fs.disabled = !on;
+      fo.onchange = null; fcam.onchange = null;
+      rs.append(el('span', 'sub', 'Alert when'), fo, el('span', 'sub', 'count ≥'), fc, el('span', 'sub', 'for'), fs, el('span', 'sub', 's on'), fcam,
+        btn('Add rule', () => sendCmd(h, { op: 'ruleadd', obj: fo.value, count: +fc.value || 1, secs: +fs.value || 0, cam: fcam.value }), '', !on));
+      box.appendChild(rs);
+      // Cameras
+      const row = el('div', 'row');
+      if (!h.cams.length) row.appendChild(el('span', 'sub', 'No cameras reported yet.'));
+      for (const c of h.cams) {
+        const m = el('div', 'mini' + (c.off || !on ? ' off' : ''));
+        if (c.thumb) { const i = new Image(); i.src = c.thumb; i.alt = ''; m.appendChild(i); } else m.appendChild(el('div', 'ph', 'no picture'));
+        const mt = el('div', 'mt'); mt.append(el('b', '', c.name));
+        const seen = c.seen.map(([k, v]) => `${v} ${k}`).join(', ');
+        mt.append(el('div', 'sub', c.off ? 'offline' : (seen ? 'Seeing: ' + seen : 'Nothing detected')), el('div', 'sub', [c.bat != null ? `🔋${c.bat}%${c.chg ? '⚡' : ''}` : '', c.fps ? `${c.fps} fps` : ''].filter(Boolean).join(' · ')));
+        m.appendChild(mt);
+        const mc = el('div', 'mc'), dis = !on || c.off;
+        mc.append(
+          sel([['environment', 'Back'], ['user', 'Front']], c.facing || 'environment', (v) => sendCmd(h, { op: 'camopt', camId: c.id, facing: v }), dis),
+          sel([['2', '2/s'], ['5', '5/s'], ['10', '10/s']], String(c.cps || 5), (v) => sendCmd(h, { op: 'camopt', camId: c.id, fps: +v }), dis),
+          btn('Rename', () => { const n = prompt('Camera name', c.name); if (n !== null && n.trim()) sendCmd(h, { op: 'camrename', camId: c.id, name: n.trim() }); }, 'ghost', !on),
+          btn('Remove', () => { if (confirm(`Remove ${c.name} from ${h.name}? It will stop sending and disconnect.`)) sendCmd(h, { op: 'camremove', camId: c.id }); }, 'ghost', !on));
+        m.appendChild(mc); row.appendChild(m);
+      }
+      box.appendChild(row);
+      const f = btn('Unlink this hub', () => { if (confirm(`Unlink ${h.name}? It will have to be approved again.`)) forgetHub(h); }, 'ghost'); f.style.marginTop = '10px'; box.appendChild(f);
+      frag.appendChild(box);
     }
     sec.querySelector('#linked').replaceChildren(frag);
+  }
+  // Commands from the main hub (only accepted over the link this hub opened to its main hub)
+  function runCmd(m) {
+    const cam = m.camId ? cams.get(String(m.camId)) : null;
+    switch (m.op) {
+      case 'camopt': if (cam) { const p = {}; if ([2, 5, 10].includes(+m.fps)) p.fps = +m.fps; if (m.facing === 'user' || m.facing === 'environment') p.facing = m.facing; setCamOpt(cam, p); } break;
+      case 'camrename': if (cam && String(m.name || '').trim()) setCamName(cam, m.name); break;
+      case 'camremove': if (cam) removeCamNow(cam); break;
+      case 'hubname': { const n = String(m.name || '').trim().slice(0, 24); if (n) { $('hubName').value = n; store.set('hubName', n); } break; }
+      case 'allrule': if (typeof m.on === 'boolean') allRule.on = m.on; if (typeof m.alert === 'boolean') allRule.alert = m.alert; saveAll(); break;
+      case 'ruleadd': {
+        const obj = String(m.obj || ''), count = Math.min(20, Math.max(1, +m.count || 1)), secs = Math.min(600, Math.max(0, +m.secs || 0)), camId = m.cam === '*' || cams.has(String(m.cam)) ? String(m.cam) : '*';
+        if (COCO.includes(obj)) { rules.push({ id: 'r' + Date.now(), obj, count, secs, cam: camId, zone: null }); saveRules(); }
+        break;
+      }
+      case 'ruledel': rules = rules.filter((r) => r.id !== String(m.id)); if (drawingRule === String(m.id)) drawingRule = null; saveRules(); break;
+    }
+    sendState();
   }
   // This hub as a linked (worker) hub, reporting to a main hub
   let mainConn = null, linkOk = false, linkTimer, denied = false, mainCode = store.get('mainCode', '');
@@ -375,6 +433,7 @@ function startHub() {
     mainConn = c; linkOk = false;
     c.on('open', () => c.send({ type: 'hubhello', hubId: myHubId, name: hubName(), dev: deviceLabel() }));
     c.on('data', (m) => {
+      if (m && m.type === 'hubcmd') { if (linkOk && c === mainConn) runCmd(m); return; }
       if (!m || m.type !== 'link') return;
       if (m.ok) { linkOk = true; setLink('linked to ' + mainCode, 'ok'); $('linkMsg').textContent = 'Linked. This hub now reports its cameras and alerts to the main hub.'; sendState(); }
       else if (m.pending) { setLink('waiting for approval'); $('linkMsg').textContent = 'Waiting for the main hub to approve this hub. Open the main hub and tap Allow.'; }
@@ -403,7 +462,7 @@ function startHub() {
       const seen = {}; for (const d of c.dets) if (d.s >= 0.5) seen[d.c] = (seen[d.c] || 0) + 1;
       return { id: c.id, name: c.name, off: !!c.offline, dev: c.dev, facing: c.facing, cps: c.cps, fps: c.fps, ms: c.ms, bat: c.bat, chg: c.chg, seen, thumb: c.offline ? null : thumbOf(c) };
     });
-    try { mainConn.send({ type: 'hubstate', name: hubName(), dev: deviceLabel(), cams: list }); } catch {}
+    try { mainConn.send({ type: 'hubstate', name: hubName(), dev: deviceLabel(), cams: list, cfg: { all: { on: allRule.on, alert: allRule.alert }, rules: rules.map((r) => ({ id: r.id, obj: r.obj, count: r.count, secs: r.secs, cam: r.cam, zone: !!r.zone })) } }); } catch {}
   }
   setInterval(sendState, 2000);
   function forwardEvent(ev, quiet) {
@@ -493,17 +552,25 @@ function startHub() {
     const s = camSettings[cam.id] = Object.assign({ fps: cam.cps || 5, facing: cam.facing || 'environment' }, camSettings[cam.id], patch);
     store.set('camSettings', camSettings);
     if (patch.fps) cam.cps = patch.fps;
+    if (cam.cpsSel && patch.fps) cam.cpsSel.value = String(patch.fps);
+    if (cam.lensSel && patch.facing) cam.lensSel.value = patch.facing;
     sendConfig(cam); renderDevices();
   }
   function renameCam(cam) {
     const n = prompt('Camera name', cam.name);
     if (n === null) return;
-    cam.name = n.trim().slice(0, 24) || cam.name;
+    setCamName(cam, n);
+  }
+  function setCamName(cam, n) {
+    cam.name = String(n).trim().slice(0, 24) || cam.name;
     camNames[cam.id] = cam.name; store.set('camNames', camNames);
     updateInfo(cam); renderCamOptions(); renderRules();
   }
   function removeCam(cam) {
     if (!confirm(`Remove ${cam.name}? It will stop sending and disconnect.`)) return;
+    removeCamNow(cam);
+  }
+  function removeCamNow(cam) {
     try { if (cam.conn && cam.conn.open) { cam.conn.send({ type: 'cmd', cmd: 'stop' }); setTimeout(() => { try { cam.conn.close(); } catch {} }, 300); } } catch {}
     cam.tile.remove(); cams.delete(cam.id); delete known[cam.id]; store.set('known', known); delete camSettings[cam.id]; store.set('camSettings', camSettings);
     for (const k of [...ruleState.keys()]) if (k.endsWith('|' + cam.id)) ruleState.delete(k);

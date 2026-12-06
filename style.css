@@ -117,3 +117,12 @@ input[type=number]{width:80px}
 .mini .ph{display:flex;align-items:center;justify-content:center;color:var(--quiet)}
 .mini .mt{padding:6px 8px}
 .mini.off{opacity:.55}
+
+.lhub .ctl{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px}
+.lhub .ctl h3{font-size:13px;color:var(--quiet);margin:0;width:100%;font-weight:600}
+.lhub .rl{display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:4px 8px;font-size:13px}
+.lhub select,.lhub input{min-height:32px;padding:2px 8px;font-size:14px}
+.lhub input[type=number]{width:64px}
+.mini .mc{display:flex;gap:6px;flex-wrap:wrap;padding:0 8px 8px}
+.mini .mc select{max-width:92px}
+.lhub button:disabled,.lhub select:disabled{opacity:.5}
