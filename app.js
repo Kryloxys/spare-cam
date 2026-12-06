@@ -57,6 +57,8 @@ function startHub() {
   const hubStarted = Date.now();
   const remember = (cam) => { known[cam.id] = { name: cam.name, dev: cam.dev || '', t: cam.lastSeen || Date.now() }; store.set('known', known); };
   let events = store.get('events', []);
+  const allRule = Object.assign({ on: true, alert: false }, store.get('allRule', {}));
+  const saveAll = () => { store.set('allRule', allRule); renderRules(); };
   let audio = null;
   const COOLDOWN = 20000;
 
@@ -74,7 +76,20 @@ function startHub() {
   function renderRules() {
     const box = $('rules');
     box.textContent = '';
-    if (!rules.length) { box.innerHTML = '<p class="empty">No rules. Add one below.</p>'; return; }
+    {
+      const row = document.createElement('div'); row.className = 'rule builtin' + (allRule.on ? '' : ' disabled');
+      const txt = document.createElement('div'); txt.className = 'txt'; txt.textContent = 'All detections (built in)';
+      const sub = document.createElement('span'); sub.className = 'sub';
+      sub.textContent = allRule.on ? `Logs every object each camera sees, with a photo and clip. ${allRule.alert ? 'Also sounds the alert and notifies your phone.' : 'Quiet: no sound or phone notification.'}` : 'Off. Only your own rules below create events.';
+      txt.appendChild(sub);
+      const btns = document.createElement('div'); btns.className = 'btns';
+      const onB = document.createElement('button'); onB.type = 'button'; onB.className = 'btn small' + (allRule.on ? ' on' : ' ghost'); onB.textContent = allRule.on ? 'On' : 'Off';
+      onB.setAttribute('aria-pressed', String(allRule.on)); onB.onclick = () => { allRule.on = !allRule.on; saveAll(); };
+      const alB = document.createElement('button'); alB.type = 'button'; alB.className = 'btn small ' + (allRule.alert ? 'on' : 'ghost'); alB.textContent = allRule.alert ? 'Alert: on' : 'Alert: off';
+      alB.setAttribute('aria-pressed', String(allRule.alert)); alB.disabled = !allRule.on; alB.onclick = () => { allRule.alert = !allRule.alert; saveAll(); };
+      btns.append(onB, alB); row.append(txt, btns); box.appendChild(row);
+    }
+    if (!rules.length) { const e = document.createElement('p'); e.className = 'empty'; e.textContent = 'No custom rules. Add one below.'; box.appendChild(e); return; }
     for (const r of rules) {
       const row = document.createElement('div');
       row.className = 'rule' + (drawingRule === r.id ? ' drawing' : '');
@@ -220,7 +235,7 @@ function startHub() {
   $('viewer').addEventListener('click', (e) => { if (e.target === $('viewer')) $('viewer').close(); });
   $('viewDel').onclick = () => { if (viewing && viewing.clip) clipDel(viewing.t); events = events.filter((x) => x !== viewing); saveEvents(); renderEvents(); $('viewer').close(); };
   $('evClear').onclick = () => { if (events.length && confirm('Clear all alerts and photos?')) { events.forEach((e) => { if (e.clip) clipDel(e.t); }); events = []; saveEvents(); renderEvents(); } };
-  function alertNow(text, cam) {
+  function alertNow(text, cam, quiet) {
     let img = null;
     if (cam && cam.canvas && cam.canvas.width && cam.img) {
       const s = document.createElement('canvas'); s.width = 480; s.height = Math.round(480 * cam.canvas.height / cam.canvas.width);
@@ -231,6 +246,7 @@ function startHub() {
     events.unshift(ev);
     if (img && cam) startClip(ev, cam);
     saveEvents(); renderEvents();
+    if (quiet) return;
     const b = $('banner'); b.textContent = text; b.hidden = false;
     clearTimeout(bannerTimer); bannerTimer = setTimeout(() => { b.hidden = true; }, 6000);
     beep();
@@ -414,11 +430,23 @@ function startHub() {
         st.since = st.since ?? now;
         alerting = true;
         if (now - st.since >= r.secs * 1000 && now - st.lastFire > COOLDOWN) {
-          st.lastFire = now;
+          st.lastFire = now; (cam.ruleFired = cam.ruleFired || {})[r.obj] = now;
           alertNow(`${n} ${r.obj}${n > 1 ? 's' : ''} on ${cam.name}${r.zone ? ' (in zone)' : ''}`, cam);
         }
       } else st.since = null;
       ruleState.set(key, st);
+    }
+    if (allRule.on) {
+      const seen = cam.allSeen = cam.allSeen || {}, fired = cam.allFired = cam.allFired || {};
+      const counts = {};
+      for (const d of cam.dets) if (d.s >= 0.5) counts[d.c] = (counts[d.c] || 0) + 1;
+      for (const [c, n] of Object.entries(counts)) {
+        const fresh = !seen[c] || now - seen[c] > 3000;          // it was out of view, now it appeared
+        seen[c] = now;
+        if (!fresh || now - (fired[c] || 0) < COOLDOWN || now - ((cam.ruleFired || {})[c] || 0) < 3000) continue;
+        fired[c] = now;
+        alertNow(`${n} ${c}${n > 1 ? 's' : ''} on ${cam.name}`, cam, !allRule.alert);
+      }
     }
     cam.tile.classList.toggle('alerting', alerting);
   }
