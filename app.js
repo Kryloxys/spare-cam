@@ -153,7 +153,7 @@ function startHub() {
   function saveEvents() {
     while (events.length > 40) { const e = events.pop(); if (e.clip) clipDel(e.t); }
     events.forEach((e, i) => { if (i >= 20) { if (e.clip) clipDel(e.t); e.clip = false; e.img = null; } });
-    store.set('events', events.map((e) => ({ t: e.t, text: e.text, img: e.img, clip: !!e.clip })));
+    store.set('events', events.map((e) => ({ t: e.t, text: e.text, img: e.img, clip: !!e.clip, hub: e.hub || null })));
   }
   // 5 second clips: 2 s before + 3 s after the alert, from frames the camera streams
   const loadImg = (src) => new Promise((r) => { const i = new Image(); i.onload = () => r(i); i.onerror = () => r(null); i.src = src; });
@@ -216,7 +216,7 @@ function startHub() {
       if (e.img) { li.tabIndex = 0; li.setAttribute('role', 'button'); li.onclick = () => openViewer(e); li.onkeydown = (k) => { if (k.key === 'Enter') openViewer(e); }; }
       const body = document.createElement('div');
       const t = document.createElement('div'); t.textContent = e.text; t.style.fontWeight = '600';
-      const w = document.createElement('div'); w.className = 'when'; w.textContent = new Date(e.t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' }) + (e.clip ? ' · ▶ 5 s clip' : e.recording ? ' · recording clip…' : '');
+      const w = document.createElement('div'); w.className = 'when'; w.textContent = new Date(e.t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' }) + (e.clip ? ' · ▶ 5 s clip' : e.recording ? ' · recording clip…' : '') + (e.hub ? ' · via ' + e.hub : '');
       body.append(t, w);
       if (e.img) { const img = document.createElement('img'); img.alt = ''; img.src = e.img; li.append(img, body); }
       else { li.style.gridTemplateColumns = '1fr'; li.append(body); }
@@ -247,7 +247,10 @@ function startHub() {
     events.unshift(ev);
     if (img && cam) startClip(ev, cam);
     saveEvents(); renderEvents();
-    if (quiet) return;
+    forwardEvent(ev, !!quiet);
+    if (!quiet) raise(text);
+  }
+  function raise(text) {
     const b = $('banner'); b.textContent = text; b.hidden = false;
     clearTimeout(bannerTimer); bannerTimer = setTimeout(() => { b.hidden = true; }, 6000);
     beep();
@@ -289,13 +292,132 @@ function startHub() {
     $('notifMsg').textContent = ok ? 'Sent. It should arrive on your phone in a few seconds.' : 'Could not reach ntfy.sh. Check this device is online.';
   };
 
+  // Hub linking: other hubs report to this one (main), and this hub can report to a main hub
+  const myHubId = store.get('hubId', null) || ('hub-' + randCode(10)); store.set('hubId', myHubId);
+  const linked = store.get('linkedHubs', {});            // hubs linked to this one: id -> {id, name, dev, approved, t}
+  for (const h of Object.values(linked)) { h.cams = []; h.conn = null; h.lastSeen = h.t || 0; }
+  const saveLinked = () => store.set('linkedHubs', Object.fromEntries(Object.entries(linked).filter(([, h]) => h.approved).map(([k, h]) => [k, { id: h.id, name: h.name, dev: h.dev, approved: true, t: h.lastSeen || 0 }])));
+  const hubOnline = (h) => !!(h.approved && h.conn && h.conn.open && Date.now() - (h.lastSeen || 0) < 8000);
+  const hubName = () => ($('hubName').value.trim() || deviceLabel()).slice(0, 24);
+  $('hubName').value = store.get('hubName', ''); $('hubName').onchange = () => store.set('hubName', $('hubName').value.trim());
+  const okImg = (s, max) => typeof s === 'string' && s.startsWith('data:image/jpeg') && s.length < max;
+  function handleHubMsg(conn, m) {
+    if (m.type === 'hubhello') {
+      const id = String(m.hubId || '').slice(0, 40); if (!id) return;
+      if (id === myHubId) { try { conn.send({ type: 'link', ok: false, msg: 'That is this same hub. Enter the main hub\'s code.' }); } catch {} return; }
+      const h = linked[id] = Object.assign(linked[id] || { id, approved: false, cams: [] }, { name: String(m.name || 'Hub').slice(0, 24), dev: String(m.dev || '').slice(0, 40), conn, lastSeen: Date.now() });
+      conn.hubId = id;
+      try { conn.send(h.approved ? { type: 'link', ok: true } : { type: 'link', ok: false, pending: true }); } catch {}
+      if (h.approved) saveLinked();
+      renderLinked(); return;
+    }
+    const h = conn.hubId && linked[conn.hubId];
+    if (!h || !h.approved || h.conn !== conn) return;
+    h.lastSeen = Date.now();
+    if (m.type === 'hubstate') {
+      if (m.name) h.name = String(m.name).slice(0, 24);
+      h.cams = (Array.isArray(m.cams) ? m.cams : []).slice(0, 20).map((c) => ({
+        id: String(c.id || '').slice(0, 40), name: String(c.name || 'Camera').slice(0, 24), off: !!c.off, dev: String(c.dev || '').slice(0, 40),
+        facing: c.facing === 'user' || c.facing === 'environment' ? c.facing : '', cps: +c.cps || 0, fps: +c.fps || 0, ms: +c.ms || 0,
+        bat: Number.isFinite(c.bat) ? Math.round(c.bat) : null, chg: !!c.chg,
+        seen: c.seen && typeof c.seen === 'object' ? Object.entries(c.seen).slice(0, 10).map(([k, v]) => [String(k).slice(0, 30), +v || 0]) : [],
+        thumb: okImg(c.thumb, 60000) ? c.thumb : (h.cams.find((o) => o.id === String(c.id))?.thumb || null),
+      }));
+      renderLinked();
+    } else if (m.type === 'hubevent') {
+      const ev = { t: +m.t || Date.now(), text: String(m.text || '').slice(0, 120), img: okImg(m.img, 200000) ? m.img : null, hub: h.name };
+      events.unshift(ev); saveEvents(); renderEvents();
+      if (!m.q) raise(`${ev.text} (${h.name})`);
+    }
+  }
+  function allowHub(h) { h.approved = true; saveLinked(); try { h.conn && h.conn.send({ type: 'link', ok: true }); } catch {} renderLinked(); }
+  function forgetHub(h, msg) { try { h.conn && h.conn.send({ type: 'link', ok: false, msg: msg || 'The main hub removed this link.' }); setTimeout(() => { try { h.conn.close(); } catch {} }, 300); } catch {} delete linked[h.id]; saveLinked(); renderLinked(); }
+  function renderLinked() {
+    const sec = $('linkedSec'), hubs = Object.values(linked);
+    sec.hidden = !hubs.length; if (!hubs.length) return;
+    const frag = document.createDocumentFragment(), el = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
+    for (const h of hubs) {
+      const on = hubOnline(h), box = el('div', 'lhub' + (h.approved && !on ? ' off' : ''));
+      const top = el('div', 'top'), left = el('div'); left.append(el('div', 'drole', 'Linked hub'), el('b', '', h.name), el('div', 'sub', h.dev + (h.approved && !on && h.lastSeen ? ' · last seen ' + ago(Date.now() - h.lastSeen) + ' ago' : '')));
+      const pill = el('span', 'pill ' + (!h.approved ? '' : on ? 'ok' : 'bad'), !h.approved ? 'wants to link' : on ? 'online' : 'offline');
+      top.append(left, pill); box.appendChild(top);
+      const row = el('div', 'row');
+      if (!h.approved) {
+        const a = el('button', 'btn small', 'Allow'); a.type = 'button'; a.onclick = () => allowHub(h);
+        const d = el('button', 'btn ghost small', 'Deny'); d.type = 'button'; d.onclick = () => forgetHub(h, 'The main hub did not allow this link.');
+        row.append(a, d);
+      } else {
+        if (!h.cams.length) row.appendChild(el('span', 'sub', 'No cameras reported yet.'));
+        for (const c of h.cams) {
+          const m = el('div', 'mini' + (c.off || !on ? ' off' : ''));
+          if (c.thumb) { const i = new Image(); i.src = c.thumb; i.alt = ''; m.appendChild(i); } else m.appendChild(el('div', 'ph', 'no picture'));
+          const mt = el('div', 'mt'); mt.append(el('b', '', c.name));
+          const seen = c.seen.map(([k, v]) => `${v} ${k}`).join(', ');
+          mt.append(el('div', 'sub', c.off ? 'offline' : (seen ? 'Seeing: ' + seen : 'Nothing detected')), el('div', 'sub', [c.bat != null ? `🔋${c.bat}%${c.chg ? '⚡' : ''}` : '', c.fps ? `${c.fps} fps` : ''].filter(Boolean).join(' · ')));
+          m.appendChild(mt); row.appendChild(m);
+        }
+        const f = el('button', 'btn ghost small', 'Unlink this hub'); f.type = 'button'; f.onclick = () => { if (confirm(`Unlink ${h.name}? It will have to be approved again.`)) forgetHub(h); }; box.appendChild(row); box.appendChild(f); frag.appendChild(box); continue;
+      }
+      box.appendChild(row); frag.appendChild(box);
+    }
+    sec.querySelector('#linked').replaceChildren(frag);
+  }
+  // This hub as a linked (worker) hub, reporting to a main hub
+  let mainConn = null, linkOk = false, linkTimer, denied = false, mainCode = store.get('mainCode', '');
+  $('mainCode').value = mainCode;
+  const setLink = (t, cls) => { $('linkState').textContent = t; $('linkState').className = 'pill ' + (cls || ''); };
+  function connectMain() {
+    clearTimeout(linkTimer);
+    if (!mainCode) { setLink('standalone'); return; }
+    if (denied || !peer || !peer.open || (mainConn && mainConn.open)) return;
+    setLink('linking…');
+    const c = peer.connect(hubPeerId(mainCode), { serialization: 'binary', reliable: true });
+    mainConn = c; linkOk = false;
+    c.on('open', () => c.send({ type: 'hubhello', hubId: myHubId, name: hubName(), dev: deviceLabel() }));
+    c.on('data', (m) => {
+      if (!m || m.type !== 'link') return;
+      if (m.ok) { linkOk = true; setLink('linked to ' + mainCode, 'ok'); $('linkMsg').textContent = 'Linked. This hub now reports its cameras and alerts to the main hub.'; sendState(); }
+      else if (m.pending) { setLink('waiting for approval'); $('linkMsg').textContent = 'Waiting for the main hub to approve this hub. Open the main hub and tap Allow.'; }
+      else { denied = true; linkOk = false; setLink('not allowed', 'bad'); $('linkMsg').textContent = m.msg || 'The main hub did not allow this link.'; }
+    });
+    c.on('close', () => { if (mainConn === c) { mainConn = null; linkOk = false; } if (mainCode && !denied) { setLink('reconnecting…', 'bad'); clearTimeout(linkTimer); linkTimer = setTimeout(connectMain, 5000); } });
+    c.on('error', () => {});
+    setTimeout(() => { if (mainConn === c && !c.open) { try { c.close(); } catch {} } }, 10000);
+  }
+  $('linkBtn').onclick = () => {
+    const v = $('mainCode').value.trim().toUpperCase();
+    if (!/^[A-Z0-9]{6}$/.test(v)) { $('linkMsg').textContent = 'Enter the 6-character code shown on the main hub.'; return; }
+    if (v === code) { $('linkMsg').textContent = 'That is this hub\'s own code. Enter the main hub\'s code.'; return; }
+    store.set('hubName', $('hubName').value.trim()); mainCode = v; store.set('mainCode', v); denied = false;
+    try { mainConn && mainConn.close(); } catch {} mainConn = null; $('linkMsg').textContent = ''; connectMain();
+  };
+  $('unlinkBtn').onclick = () => { mainCode = ''; store.set('mainCode', ''); denied = false; clearTimeout(linkTimer); const c = mainConn; mainConn = null; linkOk = false; try { c && c.close(); } catch {} $('mainCode').value = ''; $('linkMsg').textContent = 'Unlinked.'; setLink('standalone'); };
+  function thumbOf(cam) {
+    if (!cam.img || !cam.img.width) return null;
+    const c = document.createElement('canvas'); c.width = 240; c.height = Math.round(240 * cam.img.height / cam.img.width);
+    c.getContext('2d').drawImage(cam.img, 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', 0.5);
+  }
+  function sendState() {
+    if (!mainConn || !mainConn.open || !linkOk) return;
+    const list = [...cams.values()].map((c) => {
+      const seen = {}; for (const d of c.dets) if (d.s >= 0.5) seen[d.c] = (seen[d.c] || 0) + 1;
+      return { id: c.id, name: c.name, off: !!c.offline, dev: c.dev, facing: c.facing, cps: c.cps, fps: c.fps, ms: c.ms, bat: c.bat, chg: c.chg, seen, thumb: c.offline ? null : thumbOf(c) };
+    });
+    try { mainConn.send({ type: 'hubstate', name: hubName(), dev: deviceLabel(), cams: list }); } catch {}
+  }
+  setInterval(sendState, 2000);
+  function forwardEvent(ev, quiet) {
+    if (!mainConn || !mainConn.open || !linkOk) return;
+    try { mainConn.send({ type: 'hubevent', t: ev.t, text: ev.text, img: ev.img, q: quiet }); } catch {}
+  }
+
   // Devices: this hub (master) and every camera (worker)
   const ago = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); if (s < 60) return s + ' s'; const m = Math.floor(s / 60); if (m < 60) return m + ' min ' + (s % 60) + ' s'; const h = Math.floor(m / 60); if (h < 24) return h + ' h ' + (m % 60) + ' min'; return Math.floor(h / 24) + ' d ' + (h % 24) + ' h'; };
   function devCard(opts) {
     const d = document.createElement('div'); d.className = 'dev' + (opts.master ? ' master' : '') + (opts.off ? ' off' : '');
     const top = document.createElement('div'); top.className = 'top';
     const left = document.createElement('div');
-    const role = document.createElement('div'); role.className = 'role'; role.textContent = opts.master ? 'Master · hub' : 'Worker · camera';
+    const role = document.createElement('div'); role.className = 'drole'; role.textContent = opts.master ? 'Master · hub' : 'Worker · camera';
     const nm = document.createElement('b'); nm.textContent = opts.name; left.append(role, nm);
     const pill = document.createElement('span'); pill.className = 'pill ' + (opts.pillCls || ''); pill.textContent = opts.pill;
     top.append(left, pill); d.appendChild(top);
@@ -311,7 +433,7 @@ function startHub() {
     const sigOk = !!(peer && peer.open && !peer.disconnected);
     const online = [...cams.values()].filter((c) => !c.offline).length;
     frag.appendChild(devCard({ master: true, name: 'This hub', pill: sigOk ? 'online' : (peer && !peer.open && !peer.disconnected && !peer.destroyed ? 'connecting…' : 'signal lost'), pillCls: sigOk ? 'ok' : 'bad', rows: [
-      ['Device', deviceLabel()], ['Pairing code', code], ['Cameras online', `${online} of ${cams.size + Object.keys(known).filter((k) => !cams.has(k)).length}`], ['Running for', ago(now - hubStarted)] ] }));
+      ['Device', deviceLabel()], ['Pairing code', code], ['Cameras online', `${online} of ${cams.size + Object.keys(known).filter((k) => !cams.has(k)).length}`], ['Running for', ago(now - hubStarted)], ...(Object.keys(linked).length ? [['Linked hubs online', `${Object.values(linked).filter(hubOnline).length} of ${Object.keys(linked).length}`]] : []) ] }));
     for (const c of cams.values()) {
       frag.appendChild(devCard({ name: c.name, off: c.offline, pill: c.offline ? 'offline' : 'online', pillCls: c.offline ? 'bad' : 'ok', rows: [
         ['Device', c.dev], ['Lens', c.facing === 'user' ? 'Front' : c.facing === 'environment' ? 'Back' : ''], ['Picture', c.w ? `${c.w}×${c.h}` : ''], ['Checks per sec', c.cps ? String(c.cps) : ''],
@@ -326,6 +448,7 @@ function startHub() {
     box.replaceChildren(frag);
   }
   setInterval(renderDevices, 1000);
+  setInterval(renderLinked, 2000);
   setInterval(() => { for (const c of cams.values()) if (!c.offline) remember(c); }, 15000);
 
   // Camera tiles
@@ -488,6 +611,7 @@ function startHub() {
         if (wasOffline) alertNow(`${cam.name} is back online`, null);
         return;
       }
+      if (m.type === 'hubhello' || m.type === 'hubstate' || m.type === 'hubevent') { handleHubMsg(conn, m); return; }
       if (!cam) return;
       cam.lastSeen = Date.now();
       if (m.type === 'det' && Array.isArray(m.dets)) {
@@ -509,7 +633,10 @@ function startHub() {
         img.src = m.img;
       }
     });
-    conn.on('close', () => { if (cam && cam.conn === conn) cam.lastSeen = 0; });
+    conn.on('close', () => {
+      if (cam && cam.conn === conn) cam.lastSeen = 0;
+      const h = conn.hubId && linked[conn.hubId]; if (h && h.conn === conn) { h.conn = null; renderLinked(); }
+    });
   }
   setInterval(() => {
     const now = Date.now();
@@ -525,16 +652,17 @@ function startHub() {
   }, 1000);
 
   function openPeer() {
-    $('hubCode').textContent = code;
+    $('hubCode').textContent = code; $('linkCodeShow').textContent = code;
     const url = baseUrl() + 'join=' + code;
     QRCode.toDataURL(url, { width: 240, margin: 1 }).then((src) => {
       const qr = $('hubQr'); qr.textContent = ''; const img = new Image(); img.src = src; img.alt = 'Scan to open camera mode'; qr.appendChild(img);
     }).catch(() => {});
     peer = new Peer(hubPeerId(code), peerOpts);
-    peer.on('open', () => { store.set('hubCode', code); $('hubStatus').textContent = cams.size ? $('hubStatus').textContent : 'Ready. Waiting for cameras.'; });
+    peer.on('open', () => { connectMain(); store.set('hubCode', code); $('hubStatus').textContent = cams.size ? $('hubStatus').textContent : 'Ready. Waiting for cameras.'; });
     peer.on('connection', onConn);
     peer.on('disconnected', () => { $('hubStatus').textContent = 'Signal lost, reconnecting…'; setTimeout(() => { if (!peer.destroyed) peer.reconnect(); }, 2000); });
     peer.on('error', (e) => {
+      if (e.type === 'peer-unavailable' && mainCode) { $('linkMsg').textContent = 'Main hub not found. Check the code and that the main hub page is open. Retrying…'; setLink('main hub not found', 'bad'); clearTimeout(linkTimer); linkTimer = setTimeout(connectMain, 5000); return; }
       if (e.type === 'unavailable-id') { peer.destroy(); code = randCode(); openPeer(); return; }
       $('hubStatus').textContent = 'Connection problem: ' + e.type;
     });
@@ -543,6 +671,7 @@ function startHub() {
   renderEvents();
   renderNotif();
   renderDevices();
+  renderLinked();
   openPeer();
 }
 

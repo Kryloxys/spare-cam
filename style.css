@@ -89,7 +89,7 @@ input[type=number]{width:80px}
 .dev.master{border-color:var(--accent)}
 .dev.off{opacity:.6}
 .dev .top{display:flex;justify-content:space-between;align-items:center;gap:8px}
-.dev .role{font-size:12px;color:var(--quiet);text-transform:uppercase;letter-spacing:.8px}
+.drole{font-size:12px;color:var(--quiet);text-transform:uppercase;letter-spacing:.8px}
 .dev b{font-size:16px}
 .dev dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:2px 12px;font-size:13px}
 .dev dt{color:var(--quiet)}
@@ -102,3 +102,18 @@ input[type=number]{width:80px}
 
 .tileOpt{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--quiet)}
 .tileOpt select{min-height:32px;padding:2px 8px;font-size:14px}
+
+.linkForm{display:flex;flex-wrap:wrap;gap:10px;align-items:end}
+.linkForm label{display:flex;flex-direction:column;font-size:13px;color:var(--quiet)}
+#mainCode{text-transform:uppercase;letter-spacing:3px;width:140px}
+.linked{display:flex;flex-direction:column;gap:12px}
+.lhub{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.lhub.off{opacity:.65}
+.lhub .top{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.lhub .sub{color:var(--quiet);font-size:13px}
+.lhub .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.mini{width:200px;background:var(--bg);border:1px solid var(--line);border-radius:10px;overflow:hidden;font-size:13px}
+.mini img,.mini .ph{display:block;width:100%;aspect-ratio:4/3;background:#000;object-fit:cover}
+.mini .ph{display:flex;align-items:center;justify-content:center;color:var(--quiet)}
+.mini .mt{padding:6px 8px}
+.mini.off{opacity:.55}

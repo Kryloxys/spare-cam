@@ -51,6 +51,21 @@
   <div id="banner" class="banner" hidden></div>
 
   <section class="notif">
+    <details id="linkBox">
+      <summary>Hub linking <span id="linkState" class="pill">standalone</span></summary>
+      <p class="fine"><b>Main hub:</b> other hubs can link to this one using the code <code id="linkCodeShow"></code>. You approve each hub once, then its cameras and alerts show up here under <b>Linked hubs</b>.</p>
+      <p class="fine"><b>Link this hub to a main hub:</b> enter the main hub's pairing code. This hub keeps working on its own and also reports its cameras and alerts to the main hub. Settings stay controlled from this hub.</p>
+      <div class="linkForm">
+        <label>This hub's name <input id="hubName" maxlength="24" placeholder="Kitchen tablet"></label>
+        <label>Main hub code <input id="mainCode" maxlength="6" autocapitalize="characters" autocomplete="off" placeholder="ABC123"></label>
+        <button id="linkBtn" class="btn" type="button">Link</button>
+        <button id="unlinkBtn" class="btn ghost" type="button">Unlink</button>
+      </div>
+      <p id="linkMsg" class="fine"></p>
+    </details>
+  </section>
+
+  <section class="notif">
     <details id="notifBox">
       <summary>Phone notifications <span id="notifState" class="pill">off</span></summary>
       <div id="notifOffBox">
@@ -82,6 +97,11 @@
   <section>
     <h2>Devices</h2>
     <div id="devices" class="devices"></div>
+  </section>
+
+  <section id="linkedSec" hidden>
+    <h2>Linked hubs</h2>
+    <div id="linked" class="linked"></div>
   </section>
 
   <section class="cols">
