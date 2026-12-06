@@ -118,31 +118,18 @@
     <label>Hub pairing code
       <input id="joinCode" inputmode="text" autocapitalize="characters" autocomplete="off" maxlength="6" placeholder="ABC123">
     </label>
-    <label>Camera name
-      <input id="camName" maxlength="24" value="iPhone">
-    </label>
-    <label>Which camera on this device
-      <select id="camFace"><option value="environment">Back camera</option><option value="user">Front camera</option></select>
-    </label>
-    <label>Checks per second
-      <select id="camFps"><option>2</option><option selected>5</option><option>10</option></select>
-    </label>
     <button id="startCam" class="btn big">Start camera</button>
+    <p class="fine">Name, lens and speed are set from the hub, not here.</p>
     <p id="camMsg" class="status"></p>
   </section>
   <section id="camLive" class="camLive" hidden>
     <div class="stage">
       <video id="video" playsinline muted autoplay></video>
-      <canvas id="overlay"></canvas>
     </div>
     <div class="camStats">
       <span id="camConn" class="pill">Connecting…</span>
-      <span id="camFpsOut" class="pill">– fps</span>
-      <span id="camMs" class="pill">– ms</span>
-      <span id="camSeen" class="pill">nothing seen</span>
     </div>
     <div class="hubActions">
-      <button id="flipBtn" class="btn ghost">Flip camera</button>
       <button id="dimBtn" class="btn">Dim screen</button>
       <button id="stopCam" class="btn ghost">Stop</button>
     </div>

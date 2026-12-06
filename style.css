@@ -99,3 +99,6 @@ input[type=number]{width:80px}
 .rule.builtin.disabled{opacity:.65;border-color:var(--line)}
 .rule .btns{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
 .btn.small.on{background:var(--accent);color:#04140c;border-color:var(--accent)}
+
+.tileOpt{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--quiet)}
+.tileOpt select{min-height:32px;padding:2px 8px;font-size:14px}

@@ -54,6 +54,7 @@ function startHub() {
   let drawingRule = null;
   const camNames = store.get('camNames', {});
   const known = store.get('known', {});
+  const camSettings = store.get('camSettings', {});
   const hubStarted = Date.now();
   const remember = (cam) => { known[cam.id] = { name: cam.name, dev: cam.dev || '', t: cam.lastSeen || Date.now() }; store.set('known', known); };
   let events = store.get('events', []);
@@ -313,7 +314,7 @@ function startHub() {
       ['Device', deviceLabel()], ['Pairing code', code], ['Cameras online', `${online} of ${cams.size + Object.keys(known).filter((k) => !cams.has(k)).length}`], ['Running for', ago(now - hubStarted)] ] }));
     for (const c of cams.values()) {
       frag.appendChild(devCard({ name: c.name, off: c.offline, pill: c.offline ? 'offline' : 'online', pillCls: c.offline ? 'bad' : 'ok', rows: [
-        ['Device', c.dev], ['Lens', c.facing === 'user' ? 'Front' : c.facing === 'environment' ? 'Back' : ''], ['Picture', c.w ? `${c.w}×${c.h}` : ''],
+        ['Device', c.dev], ['Lens', c.facing === 'user' ? 'Front' : c.facing === 'environment' ? 'Back' : ''], ['Picture', c.w ? `${c.w}×${c.h}` : ''], ['Checks per sec', c.cps ? String(c.cps) : ''],
         ['Speed', c.offline || c.fps == null ? '' : `${c.fps} fps · ${c.ms} ms`], ['Battery', c.bat != null ? `${c.bat}%${c.chg ? ' (charging)' : ''}` : ''],
         [c.offline ? 'Last seen' : 'Connected for', c.offline ? (c.lastSeen ? ago(now - c.lastSeen) + ' ago' : '') : (c.since ? ago(now - c.since) : '')] ] }));
     }
@@ -342,7 +343,9 @@ function startHub() {
     const btns = document.createElement('div'); btns.className = 'tileBtns';
     const mk = (label, fn) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'btn ghost small'; b.textContent = label; b.onclick = fn; btns.appendChild(b); };
     mk('Rename', () => renameCam(cam));
-    mk('Flip camera', () => { if (cam.conn && cam.conn.open && !cam.offline) cam.conn.send({ type: 'cmd', cmd: 'flip' }); else alert('That camera is offline.'); });
+    const sel = (label, opts, onchange) => { const l = document.createElement('label'); l.className = 'tileOpt'; l.append(label); const s = document.createElement('select'); for (const [v, t] of opts) { const o = document.createElement('option'); o.value = v; o.textContent = t; s.appendChild(o); } s.onchange = () => onchange(s.value); l.appendChild(s); btns.appendChild(l); return s; };
+    cam.lensSel = sel('Lens', [['environment', 'Back'], ['user', 'Front']], (v) => setCamOpt(cam, { facing: v }));
+    cam.cpsSel = sel('Checks/sec', [['2', '2'], ['5', '5'], ['10', '10']], (v) => setCamOpt(cam, { fps: +v }));
     mk('Remove', () => removeCam(cam));
     tile.append(canvas, info, seen, btns); grid.appendChild(tile);
     Object.assign(cam, { tile, canvas, ctx: canvas.getContext('2d'), nameEl: name, statEl: stat, seenEl: seen });
@@ -359,6 +362,16 @@ function startHub() {
       drawingRule = null; saveRules();
     });
   }
+  function sendConfig(cam) {
+    const s = camSettings[cam.id]; if (!s || !cam.conn || !cam.conn.open) return;
+    try { cam.conn.send({ type: 'cmd', cmd: 'config', fps: s.fps, facing: s.facing }); } catch {}
+  }
+  function setCamOpt(cam, patch) {
+    const s = camSettings[cam.id] = Object.assign({ fps: cam.cps || 5, facing: cam.facing || 'environment' }, camSettings[cam.id], patch);
+    store.set('camSettings', camSettings);
+    if (patch.fps) cam.cps = patch.fps;
+    sendConfig(cam); renderDevices();
+  }
   function renameCam(cam) {
     const n = prompt('Camera name', cam.name);
     if (n === null) return;
@@ -369,7 +382,7 @@ function startHub() {
   function removeCam(cam) {
     if (!confirm(`Remove ${cam.name}? It will stop sending and disconnect.`)) return;
     try { if (cam.conn && cam.conn.open) { cam.conn.send({ type: 'cmd', cmd: 'stop' }); setTimeout(() => { try { cam.conn.close(); } catch {} }, 300); } } catch {}
-    cam.tile.remove(); cams.delete(cam.id); delete known[cam.id]; store.set('known', known);
+    cam.tile.remove(); cams.delete(cam.id); delete known[cam.id]; store.set('known', known); delete camSettings[cam.id]; store.set('camSettings', camSettings);
     for (const k of [...ruleState.keys()]) if (k.endsWith('|' + cam.id)) ruleState.delete(k);
     if (!cams.size) $('grid').innerHTML = '<p class="empty">No cameras yet. On the iPhone, scan the QR code or open this page, pick Camera and enter the code.</p>';
     renderCamOptions(); renderRules(); setStatus();
@@ -459,14 +472,17 @@ function startHub() {
       if (m.type === 'hello') {
         const id = String(m.camId || conn.peer).slice(0, 40);
         cam = cams.get(id) || { id, dets: [] };
-        cam.name = camNames[id] || String(m.name || 'Camera').slice(0, 24);
+        cam.name = camNames[id] || (known[id] && known[id].name) || String(m.name || 'Camera').slice(0, 24);
+        if (!camNames[id] && !known[id] && !cams.has(id)) { const base = cam.name; let n = 1; while ([...cams.values()].some((c) => c.name === cam.name) || Object.values(known).some((k) => k.name === cam.name)) cam.name = base + ' ' + (++n); }
         if (cam.conn && cam.conn !== conn) try { cam.conn.close(); } catch {}
         cam.conn = conn; cam.lastSeen = Date.now();
-        cam.dev = String(m.dev || '').slice(0, 40); cam.facing = m.facing === 'user' || m.facing === 'environment' ? m.facing : null; cam.w = +m.w || 0; cam.h = +m.h || 0;
+        cam.dev = String(m.dev || '').slice(0, 40); cam.facing = m.facing === 'user' || m.facing === 'environment' ? m.facing : null; cam.w = +m.w || 0; cam.h = +m.h || 0; cam.cps = +m.fps || cam.cps || 5;
+        { const s = camSettings[id]; if (s && ((s.fps && s.fps !== cam.cps) || (s.facing && cam.facing && s.facing !== cam.facing))) { try { conn.send({ type: 'cmd', cmd: 'config', fps: s.fps, facing: s.facing }); } catch {} } }
         const wasOffline = cam.offline; cam.offline = false;
         if (!cam.since || wasOffline) cam.since = Date.now();
         remember(cam);
         cams.set(id, cam); ensureTile(cam); cam.tile.classList.remove('offline');
+        if (cam.lensSel) { cam.lensSel.value = cam.facing || 'environment'; cam.cpsSel.value = String(cam.cps); }
         renderCamOptions(); renderRules(); updateInfo(cam); draw(cam);
         setStatus();
         if (wasOffline) alertNow(`${cam.name} is back online`, null);
@@ -536,13 +552,12 @@ function startCamera() {
   history.replaceState(null, '', baseUrl() + 'role=cam');
   const camId = store.get('camId', null) || ('cam-' + randCode(10)); store.set('camId', camId);
   $('joinCode').value = (qs.get('join') || store.get('joinCode', '')).toUpperCase();
-  $('camName').value = store.get('camName', 'iPhone');
-  $('camFps').value = String(store.get('camFps', 5));
+  const defaultName = () => deviceLabel().split(' · ')[0];
   let facing = store.get('facing', 'environment'), batTimer;
-  $('camFace').value = facing;
   let stream, model, peer, conn, running = false, wakeLock = null, reconnectTimer, frameTimer;
-  let fps = +$('camFps').value, fpsOut = 0, msOut = 0, frames = 0, fpsT = performance.now();
-  const video = $('video'), overlay = $('overlay'), octx = overlay.getContext('2d');
+  let fps = [2, 5, 10].includes(store.get('camFps', 5)) ? store.get('camFps', 5) : 5, fpsOut = 0, msOut = 0, frames = 0, fpsT = performance.now();
+  const video = $('video');
+  const hello = () => ({ type: 'hello', camId, name: defaultName(), dev: deviceLabel(), facing, fps, w: video.videoWidth, h: video.videoHeight });
   const msg = (t) => { $('camMsg').textContent = t; };
   const loadScript = (src) => new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('Could not load ' + src)); document.head.appendChild(s); });
 
@@ -556,8 +571,7 @@ function startCamera() {
   $('startCam').onclick = async () => {
     const code = $('joinCode').value.trim().toUpperCase();
     if (!/^[A-Z0-9]{6}$/.test(code)) { msg('Enter the 6-character code shown on the hub.'); return; }
-    store.set('joinCode', code); store.set('camName', $('camName').value.trim() || 'iPhone'); store.set('camFps', +$('camFps').value);
-    fps = +$('camFps').value; facing = $('camFace').value; store.set('facing', facing);
+    store.set('joinCode', code);
     $('startCam').disabled = true;
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error('This browser cannot use the camera here. Open the page in Safari over https.');
@@ -603,13 +617,15 @@ function startCamera() {
     const c = peer.connect(hubPeerId(code), { serialization: 'binary', reliable: true });
     c.on('open', () => {
       conn = c; setConn('Connected to hub ' + code, 'ok');
-      c.send({ type: 'hello', camId, name: store.get('camName', 'iPhone'), dev: deviceLabel(), facing, w: video.videoWidth, h: video.videoHeight });
+      c.send(hello());
       sendFrame(); sendStatus();
     });
     c.on('data', (m) => {
       if (!m || m.type !== 'cmd') return;
-      if (m.cmd === 'flip') flipCamera();
-      else if (m.cmd === 'stop') { stop(); msg('This camera was removed from the hub.'); }
+      if (m.cmd === 'config') {
+        if ([2, 5, 10].includes(+m.fps) && +m.fps !== fps) { fps = +m.fps; store.set('camFps', fps); }
+        if ((m.facing === 'user' || m.facing === 'environment') && m.facing !== facing) switchCamera(m.facing);
+      } else if (m.cmd === 'stop') { stop(); msg('This camera was removed from the hub.'); }
     });
     c.on('close', () => { if (conn === c) conn = null; setConn('Hub disconnected, retrying…', 'bad'); retry(code); });
     c.on('error', () => { if (conn === c) conn = null; retry(code); });
@@ -619,23 +635,21 @@ function startCamera() {
     try { const b = await navigator.getBattery(); conn.send({ type: 'status', bat: b.level * 100, chg: b.charging }); } catch {}
   }
   let flipping = false;
-  async function flipCamera() {
-    if (flipping || !running) return;
+  async function switchCamera(target) {
+    if (flipping || !running || target === facing) return;
     flipping = true;
     const prev = facing, oldStream = stream;
-    facing = facing === 'environment' ? 'user' : 'environment';
+    facing = target;
     try {
       oldStream && oldStream.getTracks().forEach((t) => t.stop());
       await openCamera();
       store.set('facing', facing);
-      if (conn && conn.open) conn.send({ type: 'hello', camId, name: store.get('camName', 'iPhone'), dev: deviceLabel(), facing, w: video.videoWidth, h: video.videoHeight });
     } catch (e) {
       facing = prev;
       try { await openCamera(); } catch {}
       setConn('Could not switch camera', 'bad');
-    } finally { flipping = false; }
+    } finally { flipping = false; if (conn && conn.open) conn.send(hello()); }
   }
-  $('flipBtn').onclick = flipCamera;
   function retry(code) { if (!running) return; clearTimeout(reconnectTimer); reconnectTimer = setTimeout(() => connect(code), 3000); }
 
   async function loop() {
@@ -646,7 +660,6 @@ function startCamera() {
         const preds = await model.detect(video, 20, 0.4);
         msOut = Math.round(performance.now() - t0);
         const W = video.videoWidth, H = video.videoHeight;
-        drawOverlay(preds, W, H);
         if (conn && conn.open) {
           conn.send({ type: 'det', t: Date.now(), fps: fpsOut, ms: msOut,
             dets: preds.map((p) => [p.class, +p.score.toFixed(3), +(p.bbox[0] / W).toFixed(4), +(p.bbox[1] / H).toFixed(4), +(p.bbox[2] / W).toFixed(4), +(p.bbox[3] / H).toFixed(4)]) });
@@ -654,23 +667,10 @@ function startCamera() {
         frames++;
         const now = performance.now();
         if (now - fpsT >= 2000) { fpsOut = Math.round(frames * 10000 / (now - fpsT)) / 10; frames = 0; fpsT = now; }
-        $('camFpsOut').textContent = fpsOut + ' fps'; $('camMs').textContent = msOut + ' ms';
-        const counts = {}; for (const p of preds) counts[p.class] = (counts[p.class] || 0) + 1;
-        $('camSeen').textContent = Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(', ') || 'nothing seen';
       }
     } catch (e) { console.warn(e); }
     const wait = Math.max(0, 1000 / fps - (performance.now() - t0));
     setTimeout(loop, wait);
-  }
-  function drawOverlay(preds, W, H) {
-    if (overlay.width !== W) { overlay.width = W; overlay.height = H; }
-    octx.clearRect(0, 0, W, H);
-    octx.lineWidth = Math.max(2, W / 200); octx.font = `600 ${Math.round(W / 28)}px -apple-system, sans-serif`;
-    for (const p of preds) {
-      const [x, y, w, h] = p.bbox, col = colorFor(p.class);
-      octx.strokeStyle = col; octx.strokeRect(x, y, w, h);
-      octx.fillStyle = col; octx.fillText(`${p.class} ${Math.round(p.score * 100)}%`, x + 4, Math.max(W / 28, y - 6));
-    }
   }
   const snap = document.createElement('canvas');
   function sendFrame() {
