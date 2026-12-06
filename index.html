@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#101418">
+<title>Spare Cam</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="bar">
+  <div class="brand">Spare Cam <span class="tag">prototype</span></div>
+  <div id="barRight"></div>
+</header>
+
+<!-- Start screen -->
+<main id="start" class="view">
+  <h1>Turn a spare phone into a smart camera</h1>
+  <p class="lead">Open this page on both devices, on the same Wi-Fi. Pick a role for this one.</p>
+  <div class="roles">
+    <button id="pickHub" class="role">
+      <strong>Hub</strong>
+      <span>Use on the tablet. Shows every camera, runs your rules, sounds alerts.</span>
+    </button>
+    <button id="pickCam" class="role">
+      <strong>Camera</strong>
+      <span>Use on the iPhone. Recognises objects on the phone and sends what it sees to the hub.</span>
+    </button>
+  </div>
+  <p class="fine">Video stays on your devices. Only detections and a small preview image travel to the hub, phone to tablet.</p>
+</main>
+
+<!-- Hub -->
+<main id="hub" class="view" hidden>
+  <section class="hubTop">
+    <div class="pair">
+      <div>
+        <div class="label">Pairing code</div>
+        <div id="hubCode" class="code">······</div>
+        <div id="hubStatus" class="status">Connecting…</div>
+      </div>
+      <div id="hubQr" class="qr" aria-label="QR code to open camera mode"></div>
+    </div>
+    <div class="hubActions">
+      <button id="soundBtn" class="btn">Turn on alert sound</button>
+      <button id="testAlert" class="btn ghost">Test alert</button>
+    </div>
+  </section>
+
+  <div id="banner" class="banner" hidden></div>
+
+  <section>
+    <h2>Cameras</h2>
+    <div id="grid" class="grid"><p class="empty">No cameras yet. On the iPhone, scan the QR code or open this page, pick Camera and enter the code.</p></div>
+  </section>
+
+  <section class="cols">
+    <div>
+      <h2>Rules</h2>
+      <div id="rules"></div>
+      <form id="ruleForm" class="ruleForm">
+        <label>Alert when
+          <select id="rObj"></select>
+        </label>
+        <label>count at least
+          <input id="rCount" type="number" min="1" max="20" value="1">
+        </label>
+        <label>for
+          <input id="rSecs" type="number" min="0" max="600" step="0.5" value="2"> s
+        </label>
+        <label>on
+          <select id="rCam"><option value="*">any camera</option></select>
+        </label>
+        <button class="btn" type="submit">Add rule</button>
+      </form>
+      <p class="fine">Tip: tap “Draw zone” on a rule, then drag a box on a camera tile to limit the rule to that area.</p>
+    </div>
+    <div>
+      <h2>Events</h2>
+      <ol id="events" class="events"><li class="empty">No alerts yet.</li></ol>
+    </div>
+  </section>
+</main>
+
+<!-- Camera -->
+<main id="cam" class="view" hidden>
+  <section id="camSetup" class="camSetup">
+    <label>Hub pairing code
+      <input id="joinCode" inputmode="text" autocapitalize="characters" autocomplete="off" maxlength="6" placeholder="ABC123">
+    </label>
+    <label>Camera name
+      <input id="camName" maxlength="24" value="iPhone">
+    </label>
+    <label>Checks per second
+      <select id="camFps"><option>2</option><option selected>5</option><option>10</option></select>
+    </label>
+    <button id="startCam" class="btn big">Start camera</button>
+    <p id="camMsg" class="status"></p>
+  </section>
+  <section id="camLive" class="camLive" hidden>
+    <div class="stage">
+      <video id="video" playsinline muted autoplay></video>
+      <canvas id="overlay"></canvas>
+    </div>
+    <div class="camStats">
+      <span id="camConn" class="pill">Connecting…</span>
+      <span id="camFpsOut" class="pill">– fps</span>
+      <span id="camMs" class="pill">– ms</span>
+      <span id="camSeen" class="pill">nothing seen</span>
+    </div>
+    <div class="hubActions">
+      <button id="dimBtn" class="btn">Dim screen</button>
+      <button id="stopCam" class="btn ghost">Stop</button>
+    </div>
+    <p class="fine">Keep this page open and the phone plugged in. iOS stops the camera if you switch apps or lock the screen.</p>
+  </section>
+  <div id="dim" class="dim" hidden><span>Camera running. Tap to wake.</span></div>
+</main>
+
+<script src="lib/peerjs.min.js"></script>
+<script src="lib/qrcode.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
