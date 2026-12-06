@@ -120,7 +120,69 @@ function startHub() {
 
   // Events (kept between visits; photos kept for the newest 20)
   let bannerTimer, viewing = null;
-  function saveEvents() { store.set('events', events.slice(0, 40).map((e, i) => (i < 20 ? e : { ...e, img: null }))); }
+  const idb = new Promise((res) => { try { const r = indexedDB.open('sparecam', 1); r.onupgradeneeded = () => r.result.createObjectStore('clips'); r.onsuccess = () => res(r.result); r.onerror = () => res(null); } catch { res(null); } });
+  const idbDo = async (mode, fn) => { const db = await idb; if (!db) return undefined; return new Promise((res) => { try { const t = db.transaction('clips', mode); const rq = fn(t.objectStore('clips')); t.oncomplete = () => res(rq && rq.result); t.onerror = t.onabort = () => res(undefined); } catch { res(undefined); } }); };
+  const clipPut = (k, v) => idbDo('readwrite', (s) => s.put(v, k));
+  const clipGet = (k) => idbDo('readonly', (s) => s.get(k));
+  const clipDel = (k) => idbDo('readwrite', (s) => s.delete(k));
+  function saveEvents() {
+    while (events.length > 40) { const e = events.pop(); if (e.clip) clipDel(e.t); }
+    events.forEach((e, i) => { if (i >= 20) { if (e.clip) clipDel(e.t); e.clip = false; e.img = null; } });
+    store.set('events', events.map((e) => ({ t: e.t, text: e.text, img: e.img, clip: !!e.clip })));
+  }
+  // 5 second clips: 2 s before + 3 s after the alert, from frames the camera streams
+  const loadImg = (src) => new Promise((r) => { const i = new Image(); i.onload = () => r(i); i.onerror = () => r(null); i.src = src; });
+  async function buildClip(frames, camId) {
+    const t0 = frames[0].t, out = [], c = document.createElement('canvas'), x = c.getContext('2d');
+    for (const f of frames) {
+      const im = await loadImg(f.src); if (!im) continue;
+      c.width = im.width; c.height = im.height; x.drawImage(im, 0, 0);
+      const W = c.width, H = c.height; x.lineWidth = 2;
+      for (const r of rules) { if (!r.zone || (r.cam !== '*' && r.cam !== camId)) continue; x.setLineDash([6, 4]); x.strokeStyle = '#ffb020'; x.strokeRect(r.zone.x * W, r.zone.y * H, r.zone.w * W, r.zone.h * H); x.setLineDash([]); }
+      x.font = '600 13px -apple-system, sans-serif';
+      for (const d of f.dets) {
+        const col = colorFor(d.c), l = `${d.c} ${Math.round(d.s * 100)}%`;
+        x.strokeStyle = col; x.strokeRect(d.x * W, d.y * H, d.w * W, d.h * H);
+        x.fillStyle = col; x.fillRect(d.x * W, Math.max(0, d.y * H - 15), x.measureText(l).width + 6, 15);
+        x.fillStyle = '#000'; x.fillText(l, d.x * W + 3, Math.max(12, d.y * H - 3));
+      }
+      out.push({ dt: f.t - t0, img: c.toDataURL('image/jpeg', 0.6) });
+    }
+    return out;
+  }
+  function startClip(ev, cam) {
+    if (cam.rec || !cam.hist || !cam.hist.length) return;
+    const now = Date.now();
+    cam.rec = { ev, frames: cam.hist.filter((f) => now - f.t <= 2000) };
+    ev.recording = true;
+    setTimeout(() => finishClip(cam), 3200);
+  }
+  async function finishClip(cam) {
+    const r = cam.rec; cam.rec = null; if (!r) return;
+    const ev = r.ev; ev.recording = false;
+    if (r.frames.length >= 2) {
+      const clip = await buildClip(r.frames, cam.id);
+      if (clip.length >= 2 && events.includes(ev)) { await clipPut(ev.t, clip); ev.clip = true; saveEvents(); if (viewing === ev && $('viewer').open) loadClip(ev); }
+    }
+    renderEvents();
+  }
+  let playTimer, viewClip = null;
+  function playClip() {
+    clearTimeout(playTimer);
+    if (!viewClip) return;
+    let i = 0; $('viewPlay').hidden = true;
+    const step = () => {
+      $('viewImg').src = viewClip[i].img; i++;
+      if (i < viewClip.length) playTimer = setTimeout(step, Math.max(30, viewClip[i].dt - viewClip[i - 1].dt));
+      else $('viewPlay').hidden = false;
+    };
+    step();
+  }
+  async function loadClip(ev) {
+    const c = await clipGet(ev.t);
+    if (viewing === ev && $('viewer').open && c && c.length) { viewClip = c; playClip(); }
+  }
+  $('viewPlay').onclick = playClip;
   function renderEvents() {
     const evs = $('events'); evs.textContent = '';
     if (!events.length) { evs.innerHTML = '<li class="empty">No alerts yet.</li>'; return; }
@@ -129,7 +191,7 @@ function startHub() {
       if (e.img) { li.tabIndex = 0; li.setAttribute('role', 'button'); li.onclick = () => openViewer(e); li.onkeydown = (k) => { if (k.key === 'Enter') openViewer(e); }; }
       const body = document.createElement('div');
       const t = document.createElement('div'); t.textContent = e.text; t.style.fontWeight = '600';
-      const w = document.createElement('div'); w.className = 'when'; w.textContent = new Date(e.t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' });
+      const w = document.createElement('div'); w.className = 'when'; w.textContent = new Date(e.t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' }) + (e.clip ? ' · ▶ 5 s clip' : e.recording ? ' · recording clip…' : '');
       body.append(t, w);
       if (e.img) { const img = document.createElement('img'); img.alt = ''; img.src = e.img; li.append(img, body); }
       else { li.style.gridTemplateColumns = '1fr'; li.append(body); }
@@ -137,16 +199,18 @@ function startHub() {
     }
   }
   function openViewer(e) {
-    viewing = e;
+    viewing = e; viewClip = null; clearTimeout(playTimer); $('viewPlay').hidden = true;
     $('viewImg').src = e.img;
     $('viewCap').textContent = `${e.text} · ${new Date(e.t).toLocaleString()}`;
     $('viewSave').href = e.img; $('viewSave').download = 'alert-' + new Date(e.t).toISOString().replace(/[:.]/g, '-') + '.jpg';
     $('viewer').showModal();
+    if (e.clip) loadClip(e);
   }
+  $('viewer').addEventListener('close', () => { clearTimeout(playTimer); viewClip = null; });
   $('viewClose').onclick = () => $('viewer').close();
   $('viewer').addEventListener('click', (e) => { if (e.target === $('viewer')) $('viewer').close(); });
-  $('viewDel').onclick = () => { events = events.filter((x) => x !== viewing); saveEvents(); renderEvents(); $('viewer').close(); };
-  $('evClear').onclick = () => { if (events.length && confirm('Clear all alerts and photos?')) { events = []; saveEvents(); renderEvents(); } };
+  $('viewDel').onclick = () => { if (viewing && viewing.clip) clipDel(viewing.t); events = events.filter((x) => x !== viewing); saveEvents(); renderEvents(); $('viewer').close(); };
+  $('evClear').onclick = () => { if (events.length && confirm('Clear all alerts and photos?')) { events.forEach((e) => { if (e.clip) clipDel(e.t); }); events = []; saveEvents(); renderEvents(); } };
   function alertNow(text, cam) {
     let img = null;
     if (cam && cam.canvas && cam.canvas.width && cam.img) {
@@ -154,8 +218,9 @@ function startHub() {
       s.getContext('2d').drawImage(cam.canvas, 0, 0, s.width, s.height);
       img = s.toDataURL('image/jpeg', 0.7);
     }
-    events.unshift({ t: Date.now(), text, img });
-    if (events.length > 100) events.length = 100;
+    const ev = { t: Date.now(), text, img };
+    events.unshift(ev);
+    if (img && cam) startClip(ev, cam);
     saveEvents(); renderEvents();
     const b = $('banner'); b.textContent = text; b.hidden = false;
     clearTimeout(bannerTimer); bannerTimer = setTimeout(() => { b.hidden = true; }, 6000);
@@ -304,6 +369,10 @@ function startHub() {
         if (cam.bat == null || cam.chg || cam.bat > 30) cam.lowWarned = false;
         updateInfo(cam);
       } else if (m.type === 'frame' && typeof m.img === 'string' && m.img.startsWith('data:image/jpeg')) {
+        const f = { t: Date.now(), src: m.img, dets: cam.dets };
+        (cam.hist = cam.hist || []).push(f);
+        while (cam.hist.length && f.t - cam.hist[0].t > 2500) cam.hist.shift();
+        if (cam.rec && f.t - cam.rec.ev.t <= 3000) cam.rec.frames.push(f);
         const img = new Image();
         img.onload = () => { cam.img = img; draw(cam); };
         img.src = m.img;
@@ -391,7 +460,7 @@ function startCamera() {
       keepAwake();
       connect(code);
       loop();
-      frameTimer = setInterval(sendFrame, 1000);
+      frameTimer = setInterval(sendFrame, 250);
       batTimer = setInterval(sendStatus, 30000);
     } catch (e) {
       msg((e && e.name === 'NotAllowedError') ? 'Camera permission was refused. Allow camera access for this site in Settings > Safari > Camera.' : String(e.message || e));
@@ -489,9 +558,10 @@ function startCamera() {
   const snap = document.createElement('canvas');
   function sendFrame() {
     if (!conn || !conn.open || !video.videoWidth) return;
-    snap.width = 320; snap.height = Math.round(320 * video.videoHeight / video.videoWidth);
+    if (conn.dataChannel && conn.dataChannel.bufferedAmount > 262144) return;
+    snap.width = 480; snap.height = Math.round(320 * video.videoHeight / video.videoWidth);
     snap.getContext('2d').drawImage(video, 0, 0, snap.width, snap.height);
-    conn.send({ type: 'frame', img: snap.toDataURL('image/jpeg', 0.6) });
+    conn.send({ type: 'frame', img: snap.toDataURL('image/jpeg', 0.5) });
   }
   async function keepAwake() {
     try { if ('wakeLock' in navigator) { wakeLock = await navigator.wakeLock.request('screen'); } } catch {}
